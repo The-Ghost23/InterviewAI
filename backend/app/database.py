@@ -1,4 +1,5 @@
 """Supabase PostgreSQL storage. Credentials and SQL stay in the backend."""
+import logging
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from uuid import UUID, uuid4
@@ -9,6 +10,8 @@ from sqlalchemy.dialects.postgresql import UUID as PGUUID, JSONB
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import SQLAlchemyError
 from .sessions import InterviewSession, SessionRequest, SessionStore
+
+logger = logging.getLogger(__name__)
 
 SCHEMA = 'interviewai'
 metadata = MetaData(schema=SCHEMA)
@@ -43,6 +46,31 @@ turns = Table('interview_turns', metadata,
 
 class StorageUnavailable(Exception):
     pass
+
+
+def database_failure_reason(error: SQLAlchemyError) -> str:
+    """Classify locally; never log driver text, SQL, credentials or hostnames."""
+    original = getattr(error, 'orig', None)
+    state = getattr(original, 'sqlstate', None)
+    states = {'28P01': 'authentication_failed', '28000': 'authentication_failed',
+              '42P01': 'missing_tables_run_migrations', '42703': 'missing_columns_run_migrations',
+              '3F000': 'missing_schema_run_migrations', '42501': 'database_permissions',
+              '53300': 'connection_limit'}
+    if state in states:
+        return states[state]
+    detail = str(original if original is not None else error).lower()
+    checks = (
+        ('authentication_failed', ('password authentication failed', 'tenant or user not found')),
+        ('dns_resolution_failed', ('could not translate host', 'name or service not known', 'nodename nor servname', 'failed to resolve')),
+        ('network_unreachable', ('network is unreachable', 'no route to host')),
+        ('connection_refused', ('connection refused',)),
+        ('connection_timeout', ('timeout expired', 'connection timeout', 'timed out', 'queuepool limit')),
+        ('tls_failure', ('ssl', 'certificate verify failed')),
+    )
+    for reason, phrases in checks:
+        if any(phrase in detail for phrase in phrases):
+            return reason
+    return 'database_operation_failed'
 
 
 class RevisionConflict(Exception):
@@ -94,6 +122,7 @@ class DatabaseStore:
             with self.engine.begin() as connection:
                 yield connection
         except SQLAlchemyError as exc:
+            logger.warning('InterviewAI database operation failed: reason=%s', database_failure_reason(exc))
             # Never return driver errors containing connection details to the browser.
             raise StorageUnavailable('Supabase storage is unavailable. Check the backend connection and migrations, then retry.') from exc
 

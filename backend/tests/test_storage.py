@@ -110,3 +110,30 @@ def test_real_supabase_roundtrip_restart_and_conflict():
         if session:
             with engine.begin() as c:c.execute(delete(interviews).where(interviews.c.id==session.id))
         engine.dispose()
+
+
+@pytest.mark.parametrize('state,detail,reason', [
+    ('28P01','private-password','authentication_failed'),
+    ('42P01','private-table','missing_tables_run_migrations'),
+    ('42703','private-column','missing_columns_run_migrations'),
+    ('42501','private-role','database_permissions'),
+    (None,'connection to private-host: Network is unreachable','network_unreachable'),
+    (None,'could not translate host private-host','dns_resolution_failed'),
+    (None,'connection refused private-host','connection_refused'),
+    (None,'connection timeout private-host','connection_timeout'),
+    (None,'SSL private-host failed','tls_failure'),
+    (None,'private-password unknown issue','database_operation_failed'),
+])
+def test_database_diagnostics_never_log_driver_secrets(caplog,state,detail,reason):
+    from sqlalchemy.exc import OperationalError
+    from app.database import StorageUnavailable
+    class DriverFailure(Exception):
+        sqlstate=state
+    error=OperationalError('private SQL',{'password':'private-password'},DriverFailure(detail))
+    class BrokenEngine:
+        def begin(self):raise error
+    store=DatabaseStore(BrokenEngine())
+    with pytest.raises(StorageUnavailable):store.check()
+    assert 'reason='+reason in caplog.text
+    assert 'private-' not in caplog.text
+    assert 'private SQL' not in caplog.text
