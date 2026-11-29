@@ -6,6 +6,6 @@ import { AuthGate } from './AuthGate'
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <AuthGate>{session => <App key={session.user.id} />}</AuthGate>
+    <AuthGate>{session => <App key={session.user.id} accountId={session.user.id} />}</AuthGate>
   </StrictMode>,
 )

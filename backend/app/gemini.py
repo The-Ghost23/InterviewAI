@@ -13,7 +13,9 @@ class GeminiInvalidResponse(Exception):
     pass
 
 class GeminiQuotaExceeded(GeminiUnavailable):
-    pass
+    def __init__(self, message, retry_after=60):
+        super().__init__(message)
+        self.retry_after = retry_after
 
 
 def headers():
@@ -59,7 +61,11 @@ async def generate(schema: dict, parts: list[dict], instruction: str, max_tokens
         raise GeminiUnavailable('Gemini could not connect. Please retry shortly.') from None
     if response.status_code == 429:
         # Never switch automatically to a billable model or retry into quota pressure.
-        raise GeminiQuotaExceeded('The Gemini free-tier request limit or quota has been reached. Please wait and retry later.')
+        try:
+            retry_after = max(1, min(86400, int(response.headers.get('Retry-After', '60'))))
+        except ValueError:
+            retry_after = 60
+        raise GeminiQuotaExceeded('The Gemini request limit or quota has been reached. Please wait and retry later; daily quotas may require a longer wait.', retry_after)
     if response.status_code in (401, 403):
         raise GeminiUnavailable('Gemini access was denied. Check the backend API key and project access.')
     if response.status_code != 200:

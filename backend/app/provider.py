@@ -11,6 +11,12 @@ class ModelUnavailable(Exception):
     pass
 
 
+class ModelQuotaExceeded(ModelUnavailable):
+    def __init__(self, message, retry_after=60):
+        super().__init__(message)
+        self.retry_after=retry_after
+
+
 class InvalidModelResponse(Exception):
     pass
 
@@ -47,6 +53,8 @@ async def structured_chat(schema: dict, messages: list[dict], max_tokens: int = 
             return await gemini.generate(schema, parts, instruction, max(max_tokens, 2048))
         except gemini.GeminiInvalidResponse as exc:
             raise InvalidModelResponse(str(exc)) from None
+        except gemini.GeminiQuotaExceeded as exc:
+            raise ModelQuotaExceeded(str(exc), exc.retry_after) from None
         except gemini.GeminiUnavailable as exc:
             raise ModelUnavailable(str(exc)) from None
     if settings.ai_provider == 'runpod':

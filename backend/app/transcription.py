@@ -21,6 +21,12 @@ class SpeechUnavailable(Exception):
     pass
 
 
+class SpeechQuotaExceeded(SpeechUnavailable):
+    def __init__(self, message, retry_after=60):
+        super().__init__(message)
+        self.retry_after=retry_after
+
+
 class InvalidAudio(Exception):
     pass
 
@@ -126,6 +132,8 @@ async def transcribe_gemini(content: bytes) -> dict:
         if not text.strip():
             raise InvalidAudio('No clear speech was found. Record again or type your answer.')
         return {'text': text.strip(), 'duration_seconds': duration}
+    except gemini.GeminiQuotaExceeded as exc:
+        raise SpeechQuotaExceeded(str(exc), exc.retry_after) from None
     except (gemini.GeminiUnavailable, gemini.GeminiInvalidResponse) as exc:
         raise SpeechUnavailable(str(exc)) from None
     finally:

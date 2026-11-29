@@ -1,10 +1,13 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useRef } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import type { Session } from '@supabase/supabase-js'
 import { supabase } from './auth'
+import { clearAccountDrafts } from './drafts'
 
 type Mode = 'login' | 'signup' | 'reset' | 'recovery'
 export function AuthGate({ children }: { children: (session: Session) => ReactNode }) {
+  const lastAccount = useRef('')
+  const authRevision = useRef(0)
   const [session, setSession] = useState<Session | null>(null)
   const [loading, setLoading] = useState(Boolean(supabase))
   const [mode, setMode] = useState<Mode>('login')
@@ -19,13 +22,17 @@ export function AuthGate({ children }: { children: (session: Session) => ReactNo
     let active = true
     const { data } = supabase.auth.onAuthStateChange((event, next) => {
       if (!active) return
+      authRevision.current += 1
+      if (lastAccount.current && (!next || next.user.id !== lastAccount.current)) clearAccountDrafts(lastAccount.current)
+      lastAccount.current = next?.user.id || ''
       setSession(next); setLoading(false)
       if (event === 'PASSWORD_RECOVERY') setMode('recovery')
       if (event === 'SIGNED_OUT') { setPassword(''); setMode('login') }
     })
+    const initialRevision = authRevision.current
     supabase.auth.getSession().then(({ data, error }) => {
-      if (active) { setSession(data.session); setLoading(false); if (error) setError('Could not restore your session. Please sign in again.') }
-    }).catch(() => { if (active) { setLoading(false); setError('Could not connect to authentication. Please reload.') } })
+      if (active && initialRevision === authRevision.current) { lastAccount.current = data.session?.user.id || ''; setSession(data.session); setLoading(false); if (error) setError('Could not restore your session. Please sign in again.') }
+    }).catch(() => { if (active && initialRevision === authRevision.current) { setLoading(false); setError('Could not connect to authentication. Please reload.') } })
     const params = new URLSearchParams(window.location.search)
     if (params.has('error')) setError('Sign-in was cancelled or could not finish. Please try again.')
     // Remove OAuth query parameters after the SDK finishes exchanging the PKCE code.
@@ -76,6 +83,7 @@ export function AuthGate({ children }: { children: (session: Session) => ReactNo
     try {
       const { error } = await supabase.auth.signOut({ scope: 'local' })
       if (error) throw error
+      if (session) clearAccountDrafts(session.user.id)
       window.location.hash = 'setup'; setSession(null)
     } catch { setError('Could not sign out. Please retry.') }
     finally { setBusy(false) }

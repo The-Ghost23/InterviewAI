@@ -2,12 +2,15 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 from pydantic import model_validator
-from pydantic import SecretStr, field_validator
+from pydantic import SecretStr, field_validator, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    ai_requests_per_minute: int = Field(default=6, ge=1, le=100)
+    ai_requests_per_day: int = Field(default=60, ge=1, le=10000)
+    ai_global_requests_per_day: int = Field(default=100, ge=1, le=10000)
     app_env: Literal['development', 'production'] = 'development'
     ai_provider: Literal['ollama', 'runpod', 'gemini'] = 'ollama'
     gemini_api_key: SecretStr | None = None

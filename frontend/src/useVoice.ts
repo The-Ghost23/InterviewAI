@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
-import { api } from './api'
+import { api, ApiError } from './api'
 import { appendTranscript, browserPlaybackEnvironment, createPlayback } from './speech'
 import { browserRecorderEnvironment, createAudioRecorder } from './recorder'
+import { useCooldown } from './reliability'
 import type { CaptureState } from './recorder'
 
 export function useVoice(key: string, answer: string, setAnswer: (value: string) => void) {
+  const cooldown = useCooldown()
+  const waitForQuota = cooldown.wait
   const [capture, setCapture] = useState<CaptureState>({ phase: 'idle', error: '' })
   const [playback, setPlayback] = useState({ speaking: false, error: '' })
   const [supported, setSupported] = useState({ record: false, speak: false })
@@ -41,7 +44,7 @@ export function useVoice(key: string, answer: string, setAnswer: (value: string)
         recording.current = null
         if (appended.truncated) setError('The transcript reached the 4,000-character limit. Review and shorten your answer if needed.')
       } catch (failure) {
-        if (alive && !abort.signal.aborted) { setError(failure instanceof Error ? failure.message : 'Transcription failed. Retry or type your answer.'); setRetryAvailable(true) }
+        if (alive && !abort.signal.aborted) { setError(failure instanceof Error ? failure.message : 'Transcription failed. Retry or type your answer.'); setRetryAvailable(true); if (failure instanceof ApiError && failure.status === 429) waitForQuota(failure.retryAfterSeconds || 60) }
       } finally {
         if (active.current === abort) { uploading.current = false; active.current = null }
         if (alive) setTranscribing(false)
@@ -71,7 +74,7 @@ export function useVoice(key: string, answer: string, setAnswer: (value: string)
       document.removeEventListener('visibilitychange', onHidden)
       recording.current = null; uploadRef.current = null
     }
-  }, [key])
+  }, [key, waitForQuota])
   useEffect(() => {
     if (capture.phase !== 'recording') return
     const started = Date.now(); setSeconds(0)
@@ -81,16 +84,16 @@ export function useVoice(key: string, answer: string, setAnswer: (value: string)
   return {
     phase: capture.phase, speaking: playback.speaking, transcribing, seconds,
     error: error || capture.error || playback.error,
-    canSpeak: supported.speak, canRecord: supported.record, server, retryAvailable,
+    canSpeak: supported.speak, canRecord: supported.record, server, retryAvailable, retryAfter: cooldown.remaining,
     startRecording() {
-      if (uploading.current) return
+      if (uploading.current || cooldown.remaining > 0) return
       playbackRef.current?.cancel(); setError(''); setRetryAvailable(false); recording.current = null
       void recordRef.current?.start()
     },
     stopRecording: () => recordRef.current?.stop(),
     speak: (text: string) => playbackRef.current?.speak(text),
     cancelSpeech: () => playbackRef.current?.cancel(),
-    retry() { if (recording.current) uploadRef.current?.(recording.current) },
+    retry() { if (recording.current && cooldown.remaining === 0) uploadRef.current?.(recording.current) },
     async checkServer() {
       setServer('checking')
       try { const result = await api<{ status: string }>('/api/speech/status'); setServer(result.status) } catch { setServer('unavailable') }

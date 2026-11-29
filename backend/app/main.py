@@ -4,6 +4,7 @@ from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.concurrency import run_in_threadpool
 from .auth import current_user
+from .usage import UsageLimited
 from . import transcription
 from . import provider
 from .config import settings
@@ -20,6 +21,7 @@ app.add_middleware(
     allow_origins=settings.cors_origins,
     allow_methods=["GET", "POST"],
     allow_headers=["Content-Type", "Authorization"],
+    expose_headers=["Retry-After"],
 )
 
 
@@ -35,10 +37,17 @@ async def ai_status():
 
 
 @app.post("/api/interview/question", dependencies=[Depends(current_user)], response_model=QuestionResponse)
-async def question(request: QuestionRequest):
+async def question(request: QuestionRequest, user: UUID = Depends(current_user)):
+    await run_in_threadpool(store.consume_usage, user)
+    return await generate_first_question(request)
+
+
+async def generate_first_question(request: QuestionRequest):
     try:
         content = await provider.generate_question(request.role, request.topic, request.difficulty)
         return QuestionResponse(question=content, model=settings.active_model)
+    except provider.ModelQuotaExceeded:
+        raise
     except provider.ModelUnavailable as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except provider.InvalidModelResponse as exc:
@@ -49,7 +58,8 @@ async def question(request: QuestionRequest):
 async def create_interview(request: SessionRequest, user: UUID = Depends(current_user)):
     # Only commit a session once generation succeeds. Failures can be retried.
     await run_in_threadpool(store.check)
-    generated = await question(request)
+    await run_in_threadpool(store.consume_usage, user)
+    generated = await generate_first_question(request)
     return await run_in_threadpool(store.create, request, generated.question, generated.model, user)
 
 
@@ -100,6 +110,7 @@ async def submit_answer(session_id: UUID, request: AnswerRequest, user: UUID = D
             raise HTTPException(status_code=409, detail="This question already has a submitted answer.")
         if session.status != "awaiting_answer" or request.question_number != session.question_number:
             raise HTTPException(status_code=409, detail="This is not the current unanswered question. Refresh the interview.")
+        await run_in_threadpool(store.consume_usage, user)
         feedback = await provider.evaluate_answer(session.role, session.topic, session.difficulty, session.question, request.answer)
         turn = Turn(question_number=session.question_number, question=session.question, answer=request.answer, feedback=feedback)
         updated = session.model_copy(update={
@@ -117,6 +128,7 @@ async def next_question(session_id: UUID, request: NextRequest, user: UUID = Dep
             return session  # A retry must not skip forward again.
         if request.question_number != session.question_number or session.status != "feedback":
             raise HTTPException(status_code=409, detail="Submit the current answer before continuing. If the interview is complete, start a new one.")
+        await run_in_threadpool(store.consume_usage, user)
         content = await provider.generate_question(session.role, session.topic, session.difficulty,
                                                    previous_questions=[turn.question for turn in session.history])
         updated = session.model_copy(update={"question_number": session.question_number + 1, "question": content, "status": "awaiting_answer"})
@@ -129,7 +141,7 @@ async def speech_status():
 
 
 @app.post("/api/speech/transcribe", dependencies=[Depends(current_user)])
-async def transcribe_recording(request: Request):
+async def transcribe_recording(request: Request, user: UUID = Depends(current_user)):
     content_type = request.headers.get('content-type', '').split(';')[0].lower()
     if not content_type.startswith('audio/') and content_type != 'application/octet-stream':
         raise HTTPException(status_code=415, detail="Please upload an audio recording.")
@@ -141,6 +153,8 @@ async def transcribe_recording(request: Request):
     if not content:
         raise HTTPException(status_code=400, detail="The recording is empty. Please record again.")
     try:
+        # Validate size/type before spending a transcription attempt.
+        await run_in_threadpool(store.consume_usage, user)
         if settings.speech_provider == 'gemini':
             return await transcription.transcribe_gemini(bytes(content))
         return await run_in_threadpool(transcription.transcribe, bytes(content))
@@ -148,6 +162,8 @@ async def transcribe_recording(request: Request):
         raise HTTPException(status_code=413, detail=str(exc)) from exc
     except transcription.InvalidAudio as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except transcription.SpeechQuotaExceeded as exc:
+        raise provider.ModelQuotaExceeded(str(exc), exc.retry_after) from None
     except transcription.SpeechUnavailable as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
@@ -186,3 +202,27 @@ async def list_interviews(limit: int = Query(default=10, ge=1, le=25), offset: i
 async def processing_disclosure():
     return {"gemini_text": settings.ai_provider == 'gemini',
             "gemini_audio": settings.speech_provider == 'gemini'}
+
+
+@app.get("/api/progress")
+async def get_progress(user: UUID = Depends(current_user)):
+    from .progress import build_progress
+    rows = await run_in_threadpool(store.progress_rows, user)
+    return build_progress(rows)
+
+
+@app.exception_handler(UsageLimited)
+async def usage_limited(request: Request, exc: UsageLimited):
+    return JSONResponse(status_code=429,headers={'Retry-After':str(exc.retry_after)},
+        content={'detail':str(exc),'code':'usage_limit','scope':exc.scope,'retry_after_seconds':exc.retry_after})
+
+
+@app.get('/api/usage')
+async def get_usage(user: UUID = Depends(current_user)):
+    return await run_in_threadpool(store.usage_status,user)
+
+
+@app.exception_handler(provider.ModelQuotaExceeded)
+async def provider_quota(request: Request, exc: provider.ModelQuotaExceeded):
+    return JSONResponse(status_code=429,headers={'Retry-After':str(exc.retry_after)},
+        content={'detail':str(exc),'code':'provider_quota','retry_after_seconds':exc.retry_after})

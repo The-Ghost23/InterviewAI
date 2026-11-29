@@ -81,3 +81,17 @@ describe('Account access', () => {
     expect(mock.updateUser).toHaveBeenCalledWith({ password: 'new-test-password' })
   })
 })
+
+it('does not restore a stale initial session after a later sign-out event',async()=>{
+  let restore:(value:unknown)=>void=()=>{}
+  mock.getSession.mockReturnValue(new Promise(resolve=>{restore=resolve}))
+  render(<AuthGate>{()=> <p>Private interview history</p>}</AuthGate>)
+  act(()=>mock.listener?.('SIGNED_IN',session))
+  expect(screen.getByText('Private interview history')).toBeTruthy()
+  sessionStorage.setItem('interviewai-answer:user-a:session:1','Private draft')
+  act(()=>mock.listener?.('SIGNED_OUT',null))
+  await act(async()=>{restore({data:{session},error:null})})
+  expect(screen.queryByText('Private interview history')).toBeNull()
+  expect(screen.getByRole('button',{name:'Sign in'})).toBeTruthy()
+  expect(sessionStorage.getItem('interviewai-answer:user-a:session:1')).toBeNull()
+})

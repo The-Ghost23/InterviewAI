@@ -5,8 +5,8 @@ from datetime import datetime, timezone
 from uuid import UUID, uuid4
 from pydantic import ValidationError
 from sqlalchemy import (MetaData, Table, Column, String, Integer, DateTime, Text, ForeignKey,
-                        CheckConstraint, Index, select, insert, update, create_engine)
-from sqlalchemy.dialects.postgresql import UUID as PGUUID, JSONB
+                        CheckConstraint, Index, select, insert, update, create_engine, Float, cast, tuple_, delete)
+from sqlalchemy.dialects.postgresql import UUID as PGUUID, JSONB, insert as pg_insert
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import SQLAlchemyError
 from .sessions import InterviewSession, SessionRequest, SessionStore
@@ -41,6 +41,16 @@ turns = Table('interview_turns', metadata,
     CheckConstraint('char_length(answer) BETWEEN 2 AND 4000', name='answer_length'),
     CheckConstraint('char_length(question) BETWEEN 1 AND 600', name='turn_question_length'),
     CheckConstraint("jsonb_typeof(feedback) = 'object'", name='feedback_object'),
+)
+
+
+usage_buckets = Table('usage_buckets', metadata,
+    Column('subject', String(64), primary_key=True),
+    Column('period', String(10), primary_key=True),
+    Column('window_start', DateTime(timezone=True), primary_key=True),
+    Column('expires_at', DateTime(timezone=True), nullable=False, index=True),
+    Column('count', Integer, nullable=False, server_default='0'),
+    CheckConstraint('count >= 0', name='usage_nonnegative'),
 )
 
 
@@ -130,6 +140,7 @@ class DatabaseStore:
         with self.transaction() as connection:
             connection.execute(select(interviews).limit(0))
             connection.execute(select(turns).limit(0))
+            connection.execute(select(usage_buckets).limit(0))
 
     def create(self, request: SessionRequest, question: str, model: str, owner_id: UUID | None = None) -> InterviewSession:
         session = InterviewSession(**request.model_dump(), owner_id=owner_id, id=uuid4(), created_at=datetime.now(timezone.utc), question=question, model=model)
@@ -188,3 +199,67 @@ class DatabaseStore:
                 return result
         except ValidationError as exc:
             raise StorageUnavailable('Saved interview history could not be loaded. Check its stored data.') from exc
+
+
+    def progress_rows(self, owner_id: UUID) -> list[dict]:
+        from .progress import LIMIT, CATEGORIES, average
+        # Bound and owner-filter before joining turns. Read only numeric ratings,
+        # not answers or feedback prose. Python rounding matches saved reports.
+        recent = select(interviews.c.id, interviews.c.created_at, interviews.c.role,
+            interviews.c.topic, interviews.c.difficulty, interviews.c.model, interviews.c.status
+        ).where(interviews.c.owner_id == owner_id).order_by(
+            interviews.c.created_at.desc(), interviews.c.id.desc()).limit(LIMIT + 1).subquery()
+        query = select(*recent.c, turns.c.question_number,
+            *(cast(turns.c.feedback[key].astext, Float).label(key) for key in CATEGORIES)
+        ).select_from(recent.outerjoin(turns, recent.c.id == turns.c.interview_id)
+        ).order_by(recent.c.created_at.desc(), recent.c.id.desc(), turns.c.question_number)
+        with self.transaction() as connection:
+            rows = connection.execute(query).mappings().all()
+        grouped = {}
+        for row in rows:
+            entry = grouped.setdefault(row['id'], dict(data={key: row[key] for key in recent.c.keys()}, ratings=[]))
+            if row['question_number'] is not None:
+                entry['ratings'].append({key: row[key] for key in CATEGORIES})
+        result = []
+        for entry in grouped.values():
+            data, ratings = entry['data'], entry['ratings']
+            finished = data['status'] == 'completed' and bool(ratings)
+            data.update(answered=len(ratings),
+                score=average(round(sum(turn.values()) / 4, 1) for turn in ratings) if finished else None,
+                categories={key: average(turn[key] for turn in ratings) for key in CATEGORIES} if finished else None)
+            result.append(data)
+        return result
+
+
+    def consume_usage(self, owner_id):
+        from .usage import budgets, UsageLimited
+        from datetime import timedelta
+        now = datetime.now(timezone.utc)
+        items = sorted(budgets(owner_id,now), key=lambda item:(item['subject'],item['period']))
+        keys = [(item['subject'], item['period'], item['start']) for item in items]
+        with self.transaction() as connection:
+            connection.execute(delete(usage_buckets).where(usage_buckets.c.expires_at < now-timedelta(days=1)))
+            connection.execute(pg_insert(usage_buckets).values([
+                dict(subject=item['subject'],period=item['period'],window_start=item['start'],expires_at=item['end'],count=0)
+                for item in items]).on_conflict_do_nothing())
+            # A consistent lock order, including the shared bucket, avoids lost
+            # increments across backend processes. Roll back all buckets on denial.
+            rows=connection.execute(select(usage_buckets).where(tuple_(usage_buckets.c.subject,
+                usage_buckets.c.period,usage_buckets.c.window_start).in_(keys)
+            ).order_by(usage_buckets.c.subject,usage_buckets.c.period).with_for_update()).mappings().all()
+            counts={(row['subject'],row['period'],row['window_start']):row['count'] for row in rows}
+            for item in items:
+                if counts[(item['subject'],item['period'],item['start'])] >= item['limit']:
+                    raise UsageLimited(item['scope'],(item['end']-now).total_seconds())
+            connection.execute(update(usage_buckets).where(tuple_(usage_buckets.c.subject,
+                usage_buckets.c.period,usage_buckets.c.window_start).in_(keys)).values(count=usage_buckets.c.count+1))
+
+    def usage_status(self, owner_id):
+        from .usage import snapshot, budgets
+        now=datetime.now(timezone.utc)
+        keys=[(item['subject'],item['period'],item['start']) for item in budgets(owner_id,now)[:2]]
+        with self.transaction() as connection:
+            rows=connection.execute(select(usage_buckets).where(tuple_(usage_buckets.c.subject,
+                usage_buckets.c.period,usage_buckets.c.window_start).in_(keys))).mappings().all()
+        counts={(row['subject'],row['period'],row['window_start']):row['count'] for row in rows}
+        return snapshot(owner_id,counts,True,now)

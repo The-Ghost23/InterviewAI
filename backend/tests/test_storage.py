@@ -101,6 +101,12 @@ def test_real_supabase_roundtrip_restart_and_conflict():
                 restarted.save(completed.model_copy(update={"owner_id":other}))
             assert restored==completed
             assert restored.summary['overall_score']==7
+            from app.progress import build_progress
+            progress=build_progress(restarted.progress_rows(owner))
+            assert progress['completed_interviews']==1 and progress['average_score']==7
+            assert progress['categories']==restored.summary['category_scores']
+            assert build_progress(restarted.progress_rows(other))['total_interviews']==0
+
             assert any(item.id==session.id for item in restarted.list(25,0,owner))
             with restarted.engine.begin() as c:
                 policies=c.execute(text("select relrowsecurity from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='interviewai' and c.relname in ('interviews','interview_turns')")).scalars().all()

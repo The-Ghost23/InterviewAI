@@ -67,6 +67,8 @@ class SessionStore:
     backend = 'memory'
 
     def __init__(self, capacity: int = 100, ttl: timedelta = timedelta(hours=4)):
+        from .usage import MemoryUsage
+        self.usage = MemoryUsage()
         self.capacity = capacity
         self.ttl = ttl
         self._sessions: OrderedDict[UUID, InterviewSession] = OrderedDict()
@@ -101,6 +103,16 @@ class SessionStore:
     def list(self, limit: int, offset: int, owner_id: UUID | None = None) -> list[InterviewSession]:
         sessions = [session for key in list(self._sessions) if (session := self.get(key, owner_id)) is not None]
         return sorted(sessions, key=lambda session: (session.created_at, session.id), reverse=True)[offset:offset + limit]
+
+    def consume_usage(self, owner_id):
+        self.usage.consume(owner_id)
+
+    def usage_status(self, owner_id):
+        return self.usage.status(owner_id)
+
+    def progress_rows(self, owner_id: UUID) -> list[dict]:
+        from .progress import session_row, LIMIT
+        return [session_row(session) for session in self.list(LIMIT + 1, 0, owner_id)]
 
     @contextmanager
     def operation(self, session_id: UUID):

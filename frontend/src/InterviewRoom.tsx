@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
-import { api } from './api'
+import { api, ApiError } from './api'
 import { useVoice } from './useVoice'
+import { useAnswerDraft } from './drafts'
+import { useSlowRequest, useCooldown } from './reliability'
 import type { Feedback, Session } from './types'
 
 const categories = [
@@ -24,10 +26,13 @@ function FeedbackCard({ feedback }: { feedback: Feedback }) {
   </div>
 }
 
-export function InterviewRoom({ session, onUpdate, persistent }: { session: Session; onUpdate: (session: Session) => void; persistent: boolean }) {
-  const [answer, setAnswer] = useState('')
+export function InterviewRoom({ session, onUpdate, persistent, accountId = '' }: { session: Session; onUpdate: (session: Session) => void; persistent: boolean; accountId?: string }) {
+  const { answer, setAnswer, clear } = useAnswerDraft(accountId, session.id, session.question_number)
+  const cooldown = useCooldown()
+  const [recovering, setRecovering] = useState(false)
   const [busy, setBusy] = useState<'answer' | 'next' | null>(null)
   const [error, setError] = useState('')
+  const slow = useSlowRequest(busy !== null || recovering)
   const pending = useRef(false)
   const controller = useRef<AbortController | null>(null)
   const resultHeading = useRef<HTMLHeadingElement>(null)
@@ -36,12 +41,12 @@ export function InterviewRoom({ session, onUpdate, persistent }: { session: Sess
   const voice = useVoice(`${session.id}:${session.question_number}:${session.status}`, answer, setAnswer)
   const dictating = voice.phase !== 'idle' || voice.transcribing
 
-  useEffect(() => { setAnswer(''); setError('') }, [session.id, session.question_number])
+  useEffect(() => { setError('') }, [session.id, session.question_number])
   useEffect(() => () => controller.current?.abort(), [])
   useEffect(() => { if (current || complete) resultHeading.current?.focus() }, [current, complete])
 
   async function perform(action: 'answer' | 'next') {
-    if (pending.current || dictating) return
+    if (pending.current || dictating || recovering || cooldown.remaining > 0) return
     voice.pause()
     pending.current = true
     setBusy(action)
@@ -53,13 +58,30 @@ export function InterviewRoom({ session, onUpdate, persistent }: { session: Sess
         method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: abort.signal,
         body: JSON.stringify({ question_number: session.question_number, ...(action === 'answer' ? { answer: answer.trim() } : {}) }),
       })
-      if (!abort.signal.aborted) onUpdate(updated)
+      if (!abort.signal.aborted) { if (action === 'answer') clear(); onUpdate(updated) }
     } catch (err) {
-      if (!abort.signal.aborted) setError(err instanceof Error ? err.message : 'Unable to complete this request. Please retry.')
+      if (!abort.signal.aborted) {
+        setError(err instanceof Error ? err.message : 'Unable to complete this request. Please retry.')
+        if (err instanceof ApiError && err.status === 429) cooldown.wait(err.retryAfterSeconds || 60)
+      }
     } finally {
       pending.current = false
       if (!abort.signal.aborted) setBusy(null)
     }
+  }
+
+  async function checkSavedProgress() {
+    if (pending.current || recovering || dictating) return
+    setRecovering(true)
+    const abort = new AbortController()
+    controller.current = abort
+    try {
+      const saved = await api<Session>(`/api/interviews/${session.id}`, { signal: abort.signal })
+      if (abort.signal.aborted) return
+      if (saved.history.some(turn => turn.question_number === session.question_number)) clear()
+      onUpdate(saved); setError('')
+    } catch (err) { if (!abort.signal.aborted) setError(err instanceof Error ? err.message : 'Could not check saved progress.') }
+    finally { if (!abort.signal.aborted) setRecovering(false) }
   }
 
   function submit(event: FormEvent) { event.preventDefault(); void perform('answer') }
@@ -86,7 +108,7 @@ export function InterviewRoom({ session, onUpdate, persistent }: { session: Sess
         {current ? <>
           <h3 ref={resultHeading} tabIndex={-1} className="mb-2 mt-8 font-semibold text-violet-200">Your submitted answer</h3><p className="whitespace-pre-wrap break-words text-slate-300">{current.answer}</p>
           <FeedbackCard feedback={current.feedback} />
-          <button type="button" className="primary mt-6 w-full" disabled={busy !== null} onClick={() => void perform('next')}>{busy === 'next' ? 'Preparing your next question…' : 'Next question'}</button>
+          <button type="button" className="primary mt-6 w-full" disabled={busy !== null || recovering || cooldown.remaining > 0} onClick={() => void perform('next')}>{busy === 'next' ? 'Preparing your next question…' : 'Next question'}</button>
         </> : <form onSubmit={submit} className="mt-8">
           <label htmlFor="answer" className="block font-semibold">Your answer</label><p id="answer-help" className="mb-3 mt-2 text-sm text-slate-400">Explain the core idea, your reasoning, and an example if helpful. Up to 4,000 characters.</p>
           <div className="voice-panel mb-4">
@@ -98,14 +120,18 @@ export function InterviewRoom({ session, onUpdate, persistent }: { session: Sess
             <p className="mt-2 text-sm leading-relaxed text-slate-400">Your recording is sent to this app’s backend for transcription. Audio is processed in memory, not saved as a recording. Leaving this page or hiding the tab discards an unfinished recording.</p>
             {!voice.canRecord && <p className="mt-3 text-sm text-amber-200">Recording is unavailable here. Use localhost or HTTPS with microphone access, or type below.</p>}
             {voice.server !== 'ready' && <div className="mt-3"><p className="text-sm text-amber-200">{voice.server === 'checking' ? 'Checking voice connection…' : 'Voice transcription is unavailable on the server. You can still type your answer.'}</p><button type="button" className="secondary mt-2" disabled={voice.server === 'checking'} onClick={() => void voice.checkServer()}>Check voice connection</button></div>}
-            {voice.retryAvailable && <button type="button" className="secondary mt-3" disabled={dictating || busy !== null} onClick={() => voice.retry()}>Retry transcription</button>}
+            {voice.retryAvailable && <button type="button" className="secondary mt-3" disabled={dictating || busy !== null || voice.retryAfter > 0} onClick={() => voice.retry()}>{voice.retryAfter > 0 ? `Retry transcription in ${voice.retryAfter}s` : 'Retry transcription'}</button>}
           </div>
           <textarea id="answer" value={answer} onChange={e => setAnswer(e.target.value)} required minLength={2} maxLength={4000} rows={8} disabled={busy !== null || dictating} aria-describedby="answer-help answer-count" placeholder="Walk your interviewer through your thinking…" />
           <p id="answer-count" className="mt-2 text-right text-sm text-slate-400">{answer.length} / 4,000</p>
-          <button className="primary mt-4 w-full" disabled={busy !== null || dictating || answer.trim().length < 2}>{busy === 'answer' ? 'Reviewing your answer…' : 'Submit answer'}</button>
+          <button className="primary mt-4 w-full" disabled={busy !== null || dictating || recovering || cooldown.remaining > 0 || answer.trim().length < 2}>{busy === 'answer' ? 'Reviewing your answer…' : 'Submit answer'}</button>
         </form>}
       </>}
       {voice.error && <p role="alert" className="mt-4 rounded-xl border border-amber-400/30 bg-amber-400/5 p-4 text-amber-200">{voice.error}</p>}
+      {accountId && !current && !complete && <p className="mt-3 text-sm text-slate-400">Typed drafts are kept in this browser tab and cleared after successful submission or sign-out.</p>}
+      {slow && <p role="status" className="mt-4 text-sm text-amber-200">The free server may be waking up or still processing. Keep this page open. Your answer is retained; requests are not resubmitted automatically.</p>}
+      {cooldown.remaining > 0 && <p role="status" className="mt-4 text-sm text-amber-200">Please wait {cooldown.remaining}s before retrying. A daily/provider quota may require a longer wait.</p>}
+      {error && <button type="button" className="secondary mt-4" disabled={busy !== null || recovering || dictating} onClick={() => void checkSavedProgress()}>{recovering ? 'Checking saved progress…' : 'Check saved progress'}</button>}
       <div aria-live="polite">{busy && <p role="status" className="mt-4 text-slate-300">{busy === 'answer' ? 'Your AI interviewer is reviewing your answer. This may take a moment.' : 'Your interviewer is preparing a different question.'}</p>}{error && <p role="alert" className="mt-4 rounded-xl bg-red-950/60 p-4 text-red-200">{error} Retry this action, or refresh to check the latest session. Repeating the same submission will not create a second answer.</p>}</div>
     </section>
     <aside className="panel h-fit"><p className="eyebrow">Your interview</p><h2 className="mb-6 text-xl font-semibold">Practice with purpose</h2><dl className="space-y-4"><div className="status-row"><dt>Role</dt><dd>{session.role}</dd></div><div className="status-row"><dt>Topic</dt><dd>{session.topic}</dd></div><div className="status-row"><dt>Difficulty</dt><dd>{session.difficulty}</dd></div><div className="status-row"><dt>Answers submitted</dt><dd>{session.history.length} / {session.question_count}</dd></div><div className="status-row"><dt>Session</dt><dd>{complete ? 'Complete' : 'In progress'}</dd></div></dl><p className="mt-6 break-all text-sm text-slate-400">Session ID: {session.id}</p><p className="mt-4 text-sm leading-relaxed text-slate-400">{persistent ? 'Your interview is saved to Supabase. It remains available after a backend restart; reopen it from History.' : 'Temporary storage: submitted progress survives refresh, but clears after a backend restart or four hours.'}</p></aside>

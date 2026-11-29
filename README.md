@@ -1,4 +1,4 @@
-# InterviewAI — Days 1–8
+# InterviewAI — Days 1–10
 
 A mock-interview application with local AI feedback and optional browser voice built with React, TypeScript, Vite, Tailwind CSS, FastAPI, and Ollama Qwen3 4B.
 
@@ -441,3 +441,37 @@ SPEECH_PROVIDER=local
 ```
 
 `uv sync --locked` includes local speech tooling in the development dependency group. For a production-style local install that still needs Whisper, explicitly install `uv sync --locked --no-dev --extra local-speech`. The optional `scripts/prepare_speech.py` helper is for local Whisper preparation only and is not used by Render. A blank frontend `VITE_API_BASE_URL` uses the existing Vite proxy.
+
+## Day 9 — progress and targeted practice
+
+Open **Progress** in the header to see counts, average coaching scores, per-dimension ratings, a recent-session chart, and topic averages. Only completed interviews contribute scores. In-progress answers count toward submitted-answer totals, but do not contribute incomplete scores. Each completed interview has equal weight, matching report score rounding; a zero is a real score, while absent scores show a dash.
+
+The view uses at most the newest 200 interviews belonging to the authenticated user. When older interviews exist, a notice explains the limit. The chart shows at most ten completed sessions in start-date order and links to their reports. Expand its dates/scores list for a text alternative. Temporary-memory mode is labelled and has the existing expiration limits.
+
+The suggested topic is the lowest average topic in this view, with sample size shown. **Set up focused practice** fills a three-question setup using the latest role/difficulty for that topic; review or adjust it before starting. The button does not invoke Gemini or create a session. The lowest coaching dimension is suggested as something to pay attention to; it does not change the generation prompt or claim a diagnosed weakness.
+
+A comparison appears only with six completed sessions matching the most recent completed session's role, topic, difficulty and saved model. It compares the recent three with the preceding three, ordered by start date. Different questions and AI variability still affect scores. These are descriptive coaching estimates, not a validated assessment or evidence of a change in ability.
+
+`GET /api/progress` requires a verified account and scopes all reads to its owner ID. PostgreSQL reads a bounded set of numeric ratings without retrieving answer text or feedback prose. The dashboard performs no model inference and needs no migration or extra paid service. Gemini 3.5 Flash-Lite and all model settings remain unchanged.
+
+Validation covers empty/unfinished histories, valid zero scores, equal interview weighting, bounded windows, matched comparison groups, cross-user access, unauthenticated rejection, database failures, live Supabase parity with reports, and focused-practice navigation without automatic creation. Run the existing backend/frontend test and build commands before publishing. Deploy the backend first, then the frontend, so the new progress endpoint is available. No new cloud environment variables are needed.
+
+
+## Day 10 — usage budgets and reliable recovery
+
+Model requests have application limits of 6 attempts per UTC minute per account, 60 per UTC day per account, and 100 per UTC day across the app. Override these defaults with `AI_REQUESTS_PER_MINUTE`, `AI_REQUESTS_PER_DAY`, and `AI_GLOBAL_REQUESTS_PER_DAY` in the backend environment (see the environment templates for exact names). Failed provider attempts count, while ordinary reads and confirmed cached answer/next-question replays do not. Provider quotas can be lower; application limits do not guarantee provider capacity or replace keeping paid billing disabled.
+
+The setup panel shows your remaining personal allowance. A quota response supplies a retry delay and temporarily disables submission. Requests are never automatically replayed. Slow requests show a server wake-up notice. After an uncertain answer or next-question failure, **Check saved progress** reads the saved session before you decide whether to try again.
+
+Typed answers are saved in tab-local session storage, separated by account, interview and question. They survive refresh in that tab and clear after confirmed submission or sign-out. If browser storage is blocked, the answer remains only in memory. Audio recordings do not survive refresh. Drafts are accessible to application code on this origin, so avoid sensitive information.
+
+Migration `0003_usage_budgets` adds private request counters with Row Level Security and no public API grants. PostgreSQL updates the budgets in one transaction, sharing limits across backend workers and restarts. Temporary-memory mode resets with the process. The authenticated `GET /api/usage` endpoint returns only the current account's personal counters.
+
+Before deploying the backend, run:
+
+```sh
+cd backend
+uv run --locked alembic upgrade head
+```
+
+The migration has already been applied to the configured development Supabase database; running it again is safe. If production uses a different database, apply it there using that database's private configuration. Deploy Render first, then Vercel. No new paid service, frontend secrets, or model change is required.

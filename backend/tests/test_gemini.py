@@ -46,7 +46,7 @@ def test_gemini_errors_hide_provider_body_and_key(remote,monkeypatch,status):
     post=AsyncMock(return_value=response({'error':{'message':'private-test-gemini-key'}},status))
     monkeypatch.setattr(httpx.AsyncClient,'post',post)
     with TestClient(main.app) as client:r=client.post('/api/interview/question',json={})
-    assert r.status_code==503 and 'private-test-gemini-key' not in r.text
+    assert r.status_code==(429 if status==429 else 503) and 'private-test-gemini-key' not in r.text
     if status==429:assert 'quota' in r.text
     assert post.call_count==1
 
@@ -103,7 +103,7 @@ def test_speech_quota_failure_releases_gate(remote,monkeypatch):
     monkeypatch.setattr(httpx.AsyncClient,'post',AsyncMock(return_value=response({},429)))
     with TestClient(main.app) as client:
         r=client.post('/api/speech/transcribe',content=wav(),headers={'Content-Type':'audio/wav'})
-    assert r.status_code==503 and 'quota' in r.text
+    assert r.status_code==429 and 'quota' in r.text
     assert transcription._gate.acquire(blocking=False)
     transcription._gate.release()
 
