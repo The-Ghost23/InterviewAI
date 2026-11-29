@@ -1,4 +1,6 @@
 """Supabase PostgreSQL storage. Credentials and SQL stay in the backend."""
+from __future__ import annotations
+
 import logging
 from contextlib import contextmanager
 from datetime import datetime, timezone

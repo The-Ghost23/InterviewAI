@@ -1,4 +1,6 @@
 """Temporary, single-process interview sessions. A restart clears all data."""
+from __future__ import annotations
+
 from collections import OrderedDict
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
