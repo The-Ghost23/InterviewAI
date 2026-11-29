@@ -10,6 +10,7 @@ type AIStatus = { status: string; model: string }
 const defaults: Preferences = { role: 'Software Engineer', topic: 'Data Structures', difficulty: 'Beginner', question_count: 5 }
 
 function App() {
+  const [processing, setProcessing] = useState({ gemini_text: false, gemini_audio: false })
   const [storage, setStorage] = useState<StorageStatus>({ backend: 'unknown', persistent: false, ready: false })
   const [backend, setBackend] = useState('Checking')
   const [ai, setAI] = useState<AIStatus>({ status: 'checking', model: 'qwen3:4b' })
@@ -28,6 +29,7 @@ function App() {
   async function checkStatus() {
     setChecking(true)
     await Promise.all([
+      api<{ gemini_text: boolean; gemini_audio: boolean }>('/api/processing').then(setProcessing).catch(() => setProcessing({ gemini_text: false, gemini_audio: false })),
       api<{ status: string }>('/api/health').then(data => setBackend(data.status === 'ok' ? 'Connected' : 'Unavailable')).catch(() => setBackend('Unavailable')),
       api<StorageStatus>('/api/storage/status').then(setStorage).catch(() => setStorage({ backend: 'unknown', persistent: false, ready: false })),
       api<AIStatus>('/api/ai/status').then(setAI).catch(() => setAI({ status: 'unknown', model: 'qwen3:4b' })),
@@ -95,6 +97,7 @@ function App() {
         <a href="#setup" className="text-xl font-bold tracking-tight" aria-label="InterviewAI home">Interview<span className="text-violet-400">AI</span></a>
         <nav aria-label="Main navigation" className="flex items-center gap-4"><a href="#setup" aria-current={!inRoom && !inHistory ? 'page' : undefined} className="text-sm text-slate-300 hover:text-white">Practice</a><a href="#history" aria-current={inHistory ? 'page' : undefined} className="text-sm text-violet-200 hover:text-white">History</a></nav>
       </header>
+      {(processing.gemini_text || processing.gemini_audio) && <aside className="mt-6 rounded-xl border border-amber-300/20 bg-amber-300/5 p-4 text-sm leading-relaxed text-amber-100">{processing.gemini_text && processing.gemini_audio ? 'Your answers and voice recordings' : processing.gemini_audio ? 'Your voice recordings' : 'Your answers'} are sent to Google Gemini for processing. Google's free-tier terms allow this content to be used to improve its products. Avoid sensitive personal information. You can choose to type instead of recording. <a className="underline" href="https://ai.google.dev/gemini-api/terms" target="_blank" rel="noreferrer">Data-use terms</a></aside>}
       {inHistory ? <History storage={storage} /> : inRoom ? (
         <section className="py-10 md:py-14" aria-busy={restoring}>
           <div className="mb-8 flex flex-wrap items-center justify-between gap-4">

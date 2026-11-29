@@ -2,6 +2,7 @@ import json
 import httpx
 from pydantic import ValidationError
 from .config import settings
+from . import gemini
 from .evaluation import Feedback
 from .evaluation_prompt import EVALUATION_PROMPT
 
@@ -15,6 +16,8 @@ class InvalidModelResponse(Exception):
 
 
 async def model_status() -> str:
+    if settings.ai_provider == 'gemini':
+        return await gemini.ready()
     if settings.ai_provider == 'runpod':
         if not settings.runpod_base_url or not settings.runpod_api_key:
             return 'unavailable'
@@ -37,6 +40,15 @@ async def model_status() -> str:
 
 
 async def structured_chat(schema: dict, messages: list[dict], max_tokens: int = 256, seed: int | None = None) -> dict:
+    if settings.ai_provider == 'gemini':
+        instruction = '\n'.join(m['content'] for m in messages if m['role'] == 'system')
+        parts = [{'text': m['content']} for m in messages if m['role'] != 'system']
+        try:
+            return await gemini.generate(schema, parts, instruction, max(max_tokens, 2048))
+        except gemini.GeminiInvalidResponse as exc:
+            raise InvalidModelResponse(str(exc)) from None
+        except gemini.GeminiUnavailable as exc:
+            raise ModelUnavailable(str(exc)) from None
     if settings.ai_provider == 'runpod':
         return await runpod_chat(schema, messages, max_tokens, seed)
     options = {"num_ctx": 4096, "num_predict": max_tokens, "temperature": 0.3}

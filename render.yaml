@@ -1,16 +1,15 @@
-# Paid compute: review the selected plan in Render before creating this service.
+# Free-tier deployment: no GPU, local inference, model downloads or paid pre-deploy step.
 services:
   - type: web
     name: interviewai-api
     runtime: python
     rootDir: backend
-    buildCommand: uv sync --locked --no-dev --python 3.12 && .venv/bin/python scripts/prepare_speech.py
+    buildCommand: uv sync --locked --no-dev --python 3.12
     startCommand: .venv/bin/uvicorn app.main:app --host 0.0.0.0 --port $PORT
-    plan: standard
+    plan: free
     numInstances: 1
     autoDeployTrigger: "off"
     healthCheckPath: /api/health
-    preDeployCommand: .venv/bin/alembic upgrade head
     envVars:
       - key: PYTHON_VERSION
         value: 3.12.16
@@ -19,18 +18,18 @@ services:
       - key: APP_ENV
         value: production
       - key: AI_PROVIDER
-        value: runpod
-      - key: RUNPOD_MODEL
-        value: Qwen/Qwen3-4B
+        value: gemini
+      - key: SPEECH_PROVIDER
+        value: gemini
+      - key: GEMINI_MODEL
+        value: gemini-3.5-flash-lite
       - key: DATABASE_URL
         sync: false
       - key: SUPABASE_URL
         sync: false
       - key: SUPABASE_PUBLISHABLE_KEY
         sync: false
-      - key: RUNPOD_BASE_URL
-        sync: false
-      - key: RUNPOD_API_KEY
+      - key: GEMINI_API_KEY
         sync: false
       - key: CORS_ORIGINS
         sync: false

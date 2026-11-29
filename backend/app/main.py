@@ -141,6 +141,8 @@ async def transcribe_recording(request: Request):
     if not content:
         raise HTTPException(status_code=400, detail="The recording is empty. Please record again.")
     try:
+        if settings.speech_provider == 'gemini':
+            return await transcription.transcribe_gemini(bytes(content))
         return await run_in_threadpool(transcription.transcribe, bytes(content))
     except transcription.AudioTooLong as exc:
         raise HTTPException(status_code=413, detail=str(exc)) from exc
@@ -178,3 +180,9 @@ async def list_interviews(limit: int = Query(default=10, ge=1, le=25), offset: i
             "question_number": session.question_number, "status": session.status,
             "answered": len(session.history), "score": session.summary['overall_score'] if session.summary else None}
             for session in sessions[:limit]], "has_more": len(sessions) > limit}
+
+
+@app.get("/api/processing")
+async def processing_disclosure():
+    return {"gemini_text": settings.ai_provider == 'gemini',
+            "gemini_audio": settings.speech_provider == 'gemini'}

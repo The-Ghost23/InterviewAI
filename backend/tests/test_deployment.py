@@ -78,15 +78,14 @@ def test_hosted_model_readiness(remote,monkeypatch,models,status):
 def production(**changes):
     values=dict(_env_file=None,app_env='production',database_url='postgresql://fixture',
         supabase_url='https://example.supabase.co',supabase_publishable_key='public-fixture',
-        ai_provider='runpod',runpod_base_url='https://api.runpod.ai/v2/fixture/openai/v1',
-        runpod_api_key='test-fixture',cors_origins=['https://interviewai.example'])
+        ai_provider='gemini',speech_provider='gemini',gemini_api_key='test-fixture',cors_origins=['https://interviewai.example'])
     values.update(changes)
     return Settings(**values)
 
 
 def test_production_configuration_validates_before_serving():
-    assert production().active_model=='Qwen/Qwen3-4B'
-    for changes in [dict(database_url=None),dict(ai_provider='ollama'),dict(runpod_api_key=None),
+    assert production().active_model=='gemini-3.5-flash-lite'
+    for changes in [dict(database_url=None),dict(ai_provider='ollama'),dict(gemini_api_key=None),dict(speech_provider='local'),
                     dict(cors_origins=['*']),dict(cors_origins=['http://localhost:5173']),
                     dict(cors_origins=['https://example.com/path']),dict(runpod_base_url='http://api.runpod.ai/v2/test/openai/v1')]:
         with pytest.raises(ValidationError):production(**changes)

@@ -9,7 +9,10 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
     app_env: Literal['development', 'production'] = 'development'
-    ai_provider: Literal['ollama', 'runpod'] = 'ollama'
+    ai_provider: Literal['ollama', 'runpod', 'gemini'] = 'ollama'
+    gemini_api_key: SecretStr | None = None
+    gemini_model: str = 'gemini-3.5-flash-lite'
+    speech_provider: Literal['local', 'gemini'] = 'local'
     runpod_base_url: str = ''
     runpod_api_key: SecretStr | None = None
     runpod_model: str = 'Qwen/Qwen3-4B'
@@ -22,7 +25,7 @@ class Settings(BaseSettings):
     speech_model_dir: str = str(Path(__file__).resolve().parents[1] / ".models" / "whisper-base.en")
 
 
-    @field_validator('database_url', 'runpod_api_key', mode='before')
+    @field_validator('database_url', 'runpod_api_key', 'gemini_api_key', mode='before')
     @classmethod
     def empty_database_url(cls, value):
         if isinstance(value, str) and not value.strip():
@@ -31,6 +34,8 @@ class Settings(BaseSettings):
 
     @property
     def active_model(self) -> str:
+        if self.ai_provider == 'gemini':
+            return self.gemini_model
         return self.runpod_model if self.ai_provider == 'runpod' else self.ollama_model
 
     @model_validator(mode='after')
@@ -46,8 +51,8 @@ class Settings(BaseSettings):
         if self.app_env == 'production':
             if not self.database_url or not self.supabase_url.startswith('https://') or not self.supabase_publishable_key:
                 raise ValueError('Production requires database and Supabase authentication configuration.')
-            if self.ai_provider != 'runpod' or not self.runpod_base_url or not self.runpod_api_key:
-                raise ValueError('Production requires a configured Runpod provider.')
+            if self.ai_provider != 'gemini' or self.speech_provider != 'gemini' or not self.gemini_api_key:
+                raise ValueError('Free production hosting requires Gemini for AI and speech with a backend API key.')
             if not self.cors_origins or any(not origin.startswith('https://') for origin in self.cors_origins):
                 raise ValueError('Production requires explicit HTTPS frontend origins.')
         return self

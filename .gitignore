@@ -52,3 +52,57 @@ recordings/
 *.[tT][iI][fF][fF]
 *.[wW][eE][bB][pP]
 *.[xX][cC][fF]
+
+# Local hosting/CLI state and environment loaders.
+.vercel/
+.render/
+.runpod/
+.direnv/
+.envrc
+
+# Logs, temporary files, Python/TypeScript caches and test output.
+logs/
+*.log
+*.tmp
+*.swp
+*.swo
+*~
+.cache/
+.mypy_cache/
+.ruff_cache/
+.hypothesis/
+.tox/
+.nox/
+*.py[cod]
+*.egg-info/
+*.tsbuildinfo
+.coverage.*
+htmlcov/
+coverage/
+build/
+.ipynb_checkpoints/
+
+# Private key material and locally downloaded model weights.
+*.pem
+*.key
+*.p12
+*.pfx
+*.gguf
+*.safetensors
+*.onnx
+*.pt
+*.pth
+
+# Additional local audio/video formats, including uppercase extensions.
+*.[wW][aA][vV]
+*.[aA][iI][fF]
+*.[aA][iI][fF][fF]
+*.[mM]4[aA]
+*.[wW][eE][bB][mM]
+*.[mM][oO][vV]
+*.[mM][pP]4
+*.[mM][pP]3
+*.[fF][lL][aA][cC]
+*.[oO][gG][gG]
+*.[oO][pP][uU][sS]
+*.[aA][aA][cC]

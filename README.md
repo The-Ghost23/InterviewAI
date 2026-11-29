@@ -339,69 +339,71 @@ npm run build
 
 Backend tests cover missing/invalid tokens, unavailable auth, server-assigned owners, cross-user reads/writes, private legacy rows and live PostgreSQL isolation. Frontend tests cover private-content gating, Google redirect parameters, rejected password login, signup confirmation and recovery/sign-out state transitions. Mocked UI tests do not replace a real Google consent or confirmation-email round trip.
 
-## Day 8 — deployment preparation
+## Day 8 — free deployment with Gemini
 
-Deployment code is prepared for Vercel (frontend), Render native Python (FastAPI and CPU Whisper), Supabase (Auth/PostgreSQL), and Runpod Serverless vLLM (Qwen3 4B). Creating hosting resources, selecting paid plans and testing the actual production URLs are separate steps. Do not treat source preparation as a live deployment.
+Current target: **Vercel Hobby frontend → Render Free FastAPI → Gemini free-tier API**, with Supabase Free for Auth/PostgreSQL. Qwen GPU hosting is not required. Docker is not required. Your Mac can be off after deployment. These are quota-limited free plans, not unlimited production capacity. Keep the Gemini project on the Free tier with paid billing disabled; the application cannot inspect your Google billing status or guarantee zero cost if you enable billing yourself.
 
-### 1. Create the Runpod Qwen endpoint
+### Gemini setup
 
-Use Runpod's official **vLLM worker** serverless template with the OpenAI-compatible API, not an unrelated generic queue template. Its model settings should include:
-
-```dotenv
-MODEL_NAME=Qwen/Qwen3-4B
-MAX_MODEL_LEN=4096
-```
-
-Use one GPU with enough VRAM for the model and context; a 24 GB GPU is a reasonable starting point to test. Start with zero minimum/active workers and a maximum of one worker to limit idle cost and concurrency. Review the selected GPU rate and worker idle timeout before creating the endpoint: loading, processing, and idle worker time can be billable, and scale-to-zero causes cold starts. This repository does not create or pay for a GPU automatically.
-
-Use a current worker version supporting Qwen3, `response_format` JSON schema, and `chat_template_kwargs.enable_thinking=false`. A Runpod vLLM deployment uses Hugging Face weights (`Qwen/Qwen3-4B`); it does not upload the Ollama GGUF already stored on your Mac. Both serve the same model family but different runtimes/precision can change feedback, so recheck quality after switching.
-
-Create a Runpod API key scoped to the endpoint where supported. In your backend host, set:
+Create a key in Google AI Studio using a project with free-tier access. Paste it privately into `backend/.env` for testing and into Render's environment settings for hosting:
 
 ```dotenv
-AI_PROVIDER=runpod
-RUNPOD_BASE_URL=https://api.runpod.ai/v2/YOUR_ENDPOINT_ID/openai/v1
-RUNPOD_API_KEY=YOUR_PRIVATE_KEY
-RUNPOD_MODEL=Qwen/Qwen3-4B
+AI_PROVIDER=gemini
+SPEECH_PROVIDER=gemini
+GEMINI_MODEL=gemini-3.5-flash-lite
+GEMINI_API_KEY=YOUR_PRIVATE_KEY
 ```
 
-Keep this key in backend environment settings only. Do not add a `VITE_` prefix or paste it into chat. Requests use strict JSON schema and preserve application-side question/feedback validation. Truncated or malformed model output is rejected. Failed Runpod requests do not silently fall back to your Mac or another provider. Worker cold starts may require retrying; one inference request times out after 180 seconds and the browser request after 240 seconds.
+The initial model is Gemini 3.5 Flash-Lite, currently listed with free text/audio input and output. Model availability and quotas depend on the project and can change; verify access in AI Studio. New projects should not assume access to the older 2.5 models. There is no automatic fallback to a paid model or Runpod, and no automatic generation retry when quota is exceeded. Keep keys out of chat and GitHub.
 
-Official worker setup and API contract: https://github.com/runpod-workers/worker-vllm
-Qwen model card: https://huggingface.co/Qwen/Qwen3-4B
+Questions and feedback use Gemini's JSON-schema response format and the existing application validation. Audio is recorded in the browser, bounded to 15 MB on upload, decoded and checked against the three-minute limit, normalized to mono WAV, and sent to Gemini for a transcript. No local Whisper inference or browser speech-model download is required in hosted mode. You can edit the transcript before sending your answer. Transcription and evaluation are separate API calls and share the project's quota.
 
-### 2. Deploy the backend to Render (native Python)
+Google's free-tier terms allow prompts, responses and uploaded content to be used to improve its products. The application displays a processing disclosure when Gemini is active. Do not use sensitive personal information in a public demo.
 
-No local Docker installation or container is required. The repository-root `render.yaml` prepares a native Python Web Service with Root Directory `backend`, Python 3.12.16 and uv 0.13.7. It selects a **paid standard plan**; review the price and resources in Render before creating it. Automatic deployments are disabled, but creating a Blueprint initially deploys a billable service.
+Official references:
+- Pricing/free eligibility: https://ai.google.dev/gemini-api/docs/pricing#gemini-3.5-flash-lite
+- Audio: https://ai.google.dev/gemini-api/docs/audio
+- Structured outputs: https://ai.google.dev/gemini-api/docs/structured-output
 
-The settings are:
+### 1. Apply database migrations from your Mac
+
+Render Free does not support the paid pre-deploy command. Apply migrations to the same Supabase database before deploying:
+
+```bash
+cd backend
+uv sync --locked
+uv run --locked alembic upgrade head
+```
+
+If already at head, the command makes no schema changes. It does not delete or automatically assign legacy interview rows.
+
+### 2. Create the Render Free backend
+
+Connect the GitHub repository and use repository-root `render.yaml`, or manually create a Web Service with:
 
 ```text
-Language: Python 3
+Runtime: Python 3
 Root Directory: backend
-Build Command: uv sync --locked --no-dev --python 3.12 && .venv/bin/python scripts/prepare_speech.py
-Pre-Deploy Command: .venv/bin/alembic upgrade head
+Instance type: Free
+Build Command: uv sync --locked --no-dev --python 3.12
 Start Command: .venv/bin/uvicorn app.main:app --host 0.0.0.0 --port $PORT
 Health Check Path: /api/health
+PYTHON_VERSION: 3.12.16
+UV_VERSION: 0.13.7
 ```
 
-Set `PYTHON_VERSION=3.12.16` and `UV_VERSION=0.13.7` as included in the Blueprint. Render supports uv projects natively when `uv.lock` is present. The explicit Python selection overrides the local development `.python-version`.
+No model download or Whisper preparation command belongs in this cloud build. `faster-whisper` is an optional/local development dependency and is excluded by `--no-dev` without extras. The cloud keeps only bounded audio decoding dependencies; inference runs remotely. Start with one backend instance. Render Free's CPU/memory and ephemeral filesystem still impose limits, so verify real audio uploads and memory after deployment. The service sleeps after inactivity, which causes a cold-start delay.
 
-The speech preparation script downloads Whisper base.en on the Render server during the build. It reuses a complete existing model and fails the build if a download is incomplete. The path matches FastAPI's default model path. Visitors download no speech model; Git contains no weights. CPU Whisper still needs enough host memory and CPU for transcription; monitor usage and latency on the chosen plan.
+Use `backend/.env.production.example` as the environment checklist. Set `APP_ENV=production`, Gemini text/speech, the private API key, Supabase database/auth values and explicit HTTPS `CORS_ORIGINS`. Production startup rejects local-only storage/inference configuration. Choose a Supabase direct or Session pooler endpoint reachable from Render and use SSL. Real credentials belong in Render environment settings, not the Blueprint.
 
-Use `backend/.env.production.example` as a checklist for the Render environment settings. Supply the existing Supabase database URI, public auth configuration and backend-only Runpod key. Never publish a real env file. A production configuration refuses temporary-memory storage, missing auth, local Ollama, missing hosted inference settings and non-HTTPS frontend origins.
+Render Free reference: https://render.com/docs/free
+Native Python/uv: https://render.com/docs/python-version and https://render.com/docs/uv-version
 
-Choose a Supabase endpoint reachable from Render; Session pooler is an alternative if the direct endpoint is unreachable. Use SSL. The pre-deploy command applies migrations before starting the new backend version. `/api/health` is liveness only; database, AI and speech readiness require separate checks. Start with one backend instance.
+### 3. Create the Vercel Hobby frontend
 
-Render native FastAPI guide: https://render.com/docs/deploy-fastapi
-Python/uv configuration: https://render.com/docs/python-version and https://render.com/docs/uv-version
-Blueprint reference: https://render.com/docs/blueprint-spec
+Import the GitHub repository and set Root Directory to `frontend`. `frontend/vercel.json` builds Vite with `npm run build`, serves `dist`, and sets basic response headers while permitting microphone capture. The app uses hash routes; no SPA rewrite is required.
 
-### 3. Deploy the frontend to Vercel
-
-Import the GitHub repository and set **Root Directory** to `frontend`. The Vite preset builds with `npm run build` and serves `dist`; `frontend/vercel.json` adds basic response headers without disabling microphone capture. The current app uses hash routes, so its auth callback returns to `/` and no SPA path rewrite is needed.
-
-Set these build-time environment values in Vercel:
+Set these public build-time variables:
 
 ```dotenv
 VITE_SUPABASE_URL=https://YOUR_PROJECT_REF.supabase.co
@@ -409,23 +411,33 @@ VITE_SUPABASE_PUBLISHABLE_KEY=YOUR_PUBLIC_KEY
 VITE_API_BASE_URL=https://YOUR_BACKEND.onrender.com
 ```
 
-Use the backend origin without `/api`; the client appends its API paths. Production requests go directly from the browser to the backend, including Authorization and audio uploads. They do not pass through a Vercel function or proxy. The public key is deliberately browser-visible; DATABASE_URL, RUNPOD_API_KEY and the Google client secret must never be frontend build variables.
+Use the backend origin without `/api`; the client appends paths. Requests go directly to Render, including bearer authentication and audio uploads. Never put GEMINI_API_KEY, DATABASE_URL or Google client secrets in Vercel frontend variables. Vercel Hobby is intended for personal/non-commercial projects; remain within its free limits.
 
-In the backend host, set `CORS_ORIGINS` to a JSON array of the exact Vercel production origin, with no trailing slash, for example `["https://YOUR_APP.vercel.app"]`. Include a custom domain explicitly if using one. Do not allow every Vercel preview domain. Redeploy the backend after changing origins. Redeploy Vercel after changing its `VITE_` values because Vite substitutes them at build time.
+On Render, set `CORS_ORIGINS` to a JSON array of exact HTTPS frontend origins without trailing slashes, e.g. `["https://YOUR_APP.vercel.app"]`. Add a custom domain explicitly if using one; do not allow every preview domain. Redeploy Render after env changes. Redeploy Vercel after `VITE_` changes because those values are substituted at build time.
 
-### 4. Update production login URLs
+### 4. Update production authentication URLs
 
-In Supabase Auth URL Configuration, set Site URL to the HTTPS production frontend URL and allow its exact root redirect URL with a trailing slash. Keep localhost redirect URLs for development. Add the production origin to the Google Web client's authorized JavaScript origins if using that configuration. Google's authorized redirect URI remains the same Supabase `/auth/v1/callback` URL. The app selects its current browser origin for OAuth and email redirects.
+In Supabase Auth URL Configuration, set Site URL to the production frontend and allow its exact root redirect URL. Keep local URLs for development. Add the production origin to the Google client's JavaScript origins if using that configuration. Google's authorized redirect URI stays the Supabase `/auth/v1/callback` URL. Sign in through Google and through confirmed email/password after deploying.
 
-### 5. Production smoke checks
+### 5. Verify the deployed app
 
-After the actual services exist:
+Check API health, persistent database readiness, and Gemini model metadata readiness. Metadata readiness verifies model access but does not prove generation quota remains. Speech status in Gemini mode confirms a configured key, not a completed transcription. Then:
 
-- `/api/health` returns 200, database storage status is persistent/ready, and AI status names `Qwen/Qwen3-4B` and reports ready.
-- Sign in through Google and through confirmed email/password, then sign out.
-- Start an interview, submit an answer and reopen the report after a backend restart.
-- A different account sees only its own history; unauthenticated interview requests return 401.
-- Speech status reports ready. Record a short answer, stop it, check the transcript and submit it; typed answers remain available.
-- Check first-request cold-start latency, host memory, Runpod usage and costs. Restrict signup/use or add shared per-user quotas/rate limiting before distributing a publicly accessible paid-inference demo widely.
+- Start an interview and submit an answer; check ratings and suggestions.
+- Reopen the report after a backend restart and check another account cannot access it.
+- Record a short answer, verify the transcript, edit it and submit it.
+- Check quota errors preserve your typed answer/progress, and observe cold-start delays.
+- Monitor free-tier usage; do not enable paid services or billing to bypass quota exhaustion.
 
-Publishing source to GitHub alone does not deploy these services. Local development remains `AI_PROVIDER=ollama` with a blank `VITE_API_BASE_URL`, the existing Vite proxy, and the usual startup commands. Production examples contain placeholders only.
+Publishing source alone does not deploy anything. Cloud account setup, secret configuration and live smoke checks are still required.
+
+### Local development remains available
+
+The default local configuration remains Ollama plus Whisper:
+
+```dotenv
+AI_PROVIDER=ollama
+SPEECH_PROVIDER=local
+```
+
+`uv sync --locked` includes local speech tooling in the development dependency group. For a production-style local install that still needs Whisper, explicitly install `uv sync --locked --no-dev --extra local-speech`. The optional `scripts/prepare_speech.py` helper is for local Whisper preparation only and is not used by Render. A blank frontend `VITE_API_BASE_URL` uses the existing Vite proxy.
