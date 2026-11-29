@@ -2,7 +2,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 const auth = vi.hoisted(() => ({ getSession: vi.fn() }))
 vi.mock('../src/auth', () => ({ supabase: { auth } }))
-afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.resetModules(); vi.clearAllMocks() })
+afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.resetModules(); vi.clearAllMocks(); vi.useRealTimers() })
 it('sends authentication and audio directly to the configured backend, preserving content type', async () => {
   vi.stubEnv('VITE_API_BASE_URL','https://api.example.test/')
   auth.getSession.mockResolvedValue({ data: { session: { access_token: 'test-access-token' } }, error: null })
@@ -50,4 +50,34 @@ it('distinguishes timeouts and never exposes raw networking errors',async()=>{
   const {api}=await import('../src/api')
   await expect(api('/api/interviews',{method:'POST'})).rejects.toThrow(/Check saved progress/)
   expect(fetch).toHaveBeenCalledTimes(1)
+})
+
+it('public connection checks do not wait for a stalled auth session',async()=>{
+  auth.getSession.mockReturnValue(new Promise(()=>{}))
+  const fetch=vi.fn().mockResolvedValue({ok:true,json:async()=>({status:'ok'})})
+  vi.stubGlobal('fetch',fetch)
+  const {api}=await import('../src/api')
+  await expect(api('/api/health')).resolves.toEqual({status:'ok'})
+  expect(auth.getSession).not.toHaveBeenCalled()
+  expect(fetch).toHaveBeenCalledTimes(1)
+})
+it('a stalled auth refresh cannot leave a protected request pending forever',async()=>{
+  vi.useFakeTimers()
+  auth.getSession.mockReturnValue(new Promise(()=>{}))
+  const fetch=vi.fn();vi.stubGlobal('fetch',fetch)
+  const {api}=await import('../src/api')
+  const pending=expect(api('/api/interviews',{method:'POST'})).rejects.toThrow(/sign-in session/)
+  await vi.advanceTimersByTimeAsync(10_000)
+  await pending
+  expect(fetch).not.toHaveBeenCalled()
+})
+it('connection checks use a short timeout while generation keeps its longer deadline',async()=>{
+  auth.getSession.mockResolvedValue({data:{session:null},error:null})
+  const timeouts=vi.spyOn(AbortSignal,'timeout')
+  vi.stubGlobal('fetch',vi.fn().mockResolvedValue({ok:true,json:async()=>({status:'ok'})}))
+  const {api}=await import('../src/api')
+  await api('/api/health')
+  await api('/api/interviews',{method:'POST'})
+  expect(timeouts.mock.calls.map(call=>call[0])).toEqual([20_000,240_000])
+  timeouts.mockRestore()
 })

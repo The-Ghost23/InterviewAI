@@ -1,4 +1,4 @@
-# InterviewAI — Days 1–10
+# InterviewAI — Days 1–11
 
 A mock-interview application with local AI feedback and optional browser voice built with React, TypeScript, Vite, Tailwind CSS, FastAPI, and Ollama Qwen3 4B.
 
@@ -475,3 +475,25 @@ uv run --locked alembic upgrade head
 ```
 
 The migration has already been applied to the configured development Supabase database; running it again is safe. If production uses a different database, apply it there using that database's private configuration. Deploy Render first, then Vercel. No new paid service, frontend secrets, or model change is required.
+
+
+## Day 11 — resume and job-based practice
+
+In interview setup, optionally paste resume text (4,000 characters), a job description (3,000 characters), or both. You can extract a text-based PDF resume up to 2 MB and 3 pages. Extraction does not invoke Gemini or create an interview; review and edit the text, remove contact details, and confirm the checkbox before starting. Any edit clears that confirmation. Ordinary topic practice still works without these fields. Unsaved context is kept in component memory only and clears on refresh or sign-out.
+
+PDF extraction happens in an isolated subprocess with a 10-second wall timeout, a CPU limit and, on Linux production, memory limits. One PDF per backend process is parsed at a time. Password-protected, malformed, oversized, scanned/empty or overlong-page documents offer a paste-text fallback. Extracted text above 4,000 characters is explicitly truncated for editing. PDF extraction uses one application request attempt; invalid type/size/signature checks do not. Text-based PDFs do not use OCR or any model call. Images use the Gemini extraction flow below. Text extraction can reorder columns: always check the preview. See [pypdf extraction limitations](https://pypdf.readthedocs.io/en/latest/user/extract-text.html).
+
+PDF bytes are handled in memory and discarded. Only the reviewed text sent when starting an interview is saved to the existing private owner-scoped interview record, then supplied to first questions, follow-up questions and feedback. It is not automatically anonymized. In Gemini mode the text is sent to Google under the existing free-tier data-use terms. Prompt instructions treat document contents as untrusted reference data; feedback still grades the actual question rather than resume claims or unrelated job requirements. Personalization is AI-generated and may be imperfect.
+
+Migration `0004_interview_context` adds two bounded text columns with empty defaults so old interviews continue to work. It uses the existing private schema, RLS and ownership checks. The migration is already applied to the configured Supabase database. For a different database, configure its private `DATABASE_URL` and run `uv run --locked alembic upgrade head` from `backend` before deployment. Deploy Render before Vercel. No new environment variables or model changes are needed. The locked install includes pypdf for PDFs and Pillow for image validation.
+
+Validation: PDF extraction and truncation; encrypted/scanned/malformed/oversized/page-limit rejection; authenticated extraction without model calls; context limits and null-byte rejection before inference; context propagation to every turn; prompt data boundaries; cross-account denial; live Supabase context round-trip and restart; frontend review reset, extraction preview and failure preservation. Test the backend on Python 3.12 as used by Render in addition to local Python 3.14.
+
+
+### Resume screenshots and photos
+
+The same resume input accepts PNG, JPEG/JPG and WebP images up to 2 MB and 16 megapixels. After selecting an image, **Extract image with Gemini** is an explicit separate step: this sends the image to Google before the extracted text can be reviewed. Crop out personal contact details first; free-tier data-use terms apply. Cancel selection to retain existing pasted text without transmitting the image. HEIC, SVG, GIF and animated images are unsupported; export photos as JPEG or PNG.
+
+The backend validates/decode-checks actual image contents in a bounded subprocess, applies orientation, fits to 2,400 pixels, and re-encodes to JPEG without original metadata. The processed image is sent inline using the existing backend `GEMINI_API_KEY` and `GEMINI_MODEL`; no model change, Files API upload, extra cloud service or database migration is required. This also works during local Ollama text practice when the Gemini key is configured. Without that key, paste text or use a text-based PDF. See [Gemini image inputs](https://ai.google.dev/gemini-api/docs/image-understanding).
+
+Images are not saved by this app. OCR is model-generated and may contain omissions or reading-order errors: review the editable text and confirm it before starting. At most 4,000 characters enter resume context, with a truncation notice. One image extraction uses one existing application request attempt, including provider failures; invalid image format/size/dimensions are rejected before the model call. Quota responses use the existing cooldown. Existing text is retained on failure. Tests use synthetic image bytes and mocked Gemini replies, including metadata removal, format validation, dimensions, errors, truncation and consent; no real resume images or keys are committed.

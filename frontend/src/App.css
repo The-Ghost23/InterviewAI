@@ -21,3 +21,5 @@ textarea:disabled { opacity: .65; }
 .review-turn summary { cursor: pointer; color: #ddd6fe; font-weight: 600; }
 
 .voice-panel { border: 1px solid #ffffff20; border-radius: .75rem; padding: 1rem; background: #ffffff03; }
+
+input[type="checkbox"] { display: inline-block; width: 1rem; height: 1rem; flex: 0 0 1rem; margin-top: .2rem; padding: 0; accent-color: #a78bfa; }

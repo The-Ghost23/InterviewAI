@@ -44,7 +44,7 @@ async def question(request: QuestionRequest, user: UUID = Depends(current_user))
 
 async def generate_first_question(request: QuestionRequest):
     try:
-        content = await provider.generate_question(request.role, request.topic, request.difficulty)
+        content = await provider.generate_question(request.role, request.topic, request.difficulty, **context_fields(request))
         return QuestionResponse(question=content, model=settings.active_model)
     except provider.ModelQuotaExceeded:
         raise
@@ -111,7 +111,7 @@ async def submit_answer(session_id: UUID, request: AnswerRequest, user: UUID = D
         if session.status != "awaiting_answer" or request.question_number != session.question_number:
             raise HTTPException(status_code=409, detail="This is not the current unanswered question. Refresh the interview.")
         await run_in_threadpool(store.consume_usage, user)
-        feedback = await provider.evaluate_answer(session.role, session.topic, session.difficulty, session.question, request.answer)
+        feedback = await provider.evaluate_answer(session.role, session.topic, session.difficulty, session.question, request.answer, **context_fields(session))
         turn = Turn(question_number=session.question_number, question=session.question, answer=request.answer, feedback=feedback)
         updated = session.model_copy(update={
             "history": (*session.history, turn),
@@ -130,7 +130,7 @@ async def next_question(session_id: UUID, request: NextRequest, user: UUID = Dep
             raise HTTPException(status_code=409, detail="Submit the current answer before continuing. If the interview is complete, start a new one.")
         await run_in_threadpool(store.consume_usage, user)
         content = await provider.generate_question(session.role, session.topic, session.difficulty,
-                                                   previous_questions=[turn.question for turn in session.history])
+                                                   previous_questions=[turn.question for turn in session.history], **context_fields(session))
         updated = session.model_copy(update={"question_number": session.question_number + 1, "question": content, "status": "awaiting_answer"})
         return await save_session(updated)
 
@@ -226,3 +226,43 @@ async def get_usage(user: UUID = Depends(current_user)):
 async def provider_quota(request: Request, exc: provider.ModelQuotaExceeded):
     return JSONResponse(status_code=429,headers={'Retry-After':str(exc.retry_after)},
         content={'detail':str(exc),'code':'provider_quota','retry_after_seconds':exc.retry_after})
+
+
+def context_fields(value):
+    # Preserve ordinary interview prompts and call signatures when no context exists.
+    return {key: getattr(value, key) for key in ('resume_text', 'job_description') if getattr(value, key)}
+
+
+@app.post('/api/resume/extract')
+async def extract_resume(request: Request, user: UUID = Depends(current_user)):
+    from .resume import MAX_BYTES, IMAGE_TYPES, extract_pdf, prepare_image, extract_image, ResumeError, ResumeBusy
+    from . import gemini
+    mime_type = request.headers.get('content-type', '').split(';')[0].lower()
+    if mime_type not in {'application/pdf', *IMAGE_TYPES}:
+        raise HTTPException(415, 'Upload a PDF, PNG, JPEG or WebP resume, or paste text instead.')
+    content = bytearray()
+    async for chunk in request.stream():
+        if len(content) + len(chunk) > MAX_BYTES:
+            raise HTTPException(413, 'Resume files must be 2 MB or smaller. Paste relevant text instead.')
+        content.extend(chunk)
+    try:
+        if mime_type == 'application/pdf':
+            if not content.startswith(b'%PDF-'):
+                raise ResumeError('This is not a readable PDF. Paste resume text instead.')
+            await run_in_threadpool(store.consume_usage, user)
+            return await run_in_threadpool(extract_pdf, bytes(content))
+        if not settings.gemini_api_key:
+            raise HTTPException(503, 'Image text extraction needs the backend Gemini API key. Paste text or use a text-based PDF instead.')
+        prepared = await run_in_threadpool(prepare_image, bytes(content), mime_type)
+        await run_in_threadpool(store.consume_usage, user)
+        return await extract_image(prepared)
+    except ResumeBusy:
+        raise HTTPException(429, 'Another resume file is being processed. Try again shortly or paste text.', headers={'Retry-After': '10'}) from None
+    except ResumeError as exc:
+        raise HTTPException(422, str(exc)) from None
+    except gemini.GeminiQuotaExceeded as exc:
+        raise provider.ModelQuotaExceeded(str(exc), exc.retry_after) from None
+    except gemini.GeminiInvalidResponse as exc:
+        raise HTTPException(502, str(exc)) from None
+    except gemini.GeminiUnavailable as exc:
+        raise HTTPException(503, str(exc)) from None

@@ -1,4 +1,4 @@
-export type Preferences = { role: string; topic: string; difficulty: string; question_count: number }
+export type Preferences = { role: string; topic: string; difficulty: string; question_count: number; resume_text?: string; job_description?: string }
 export type Feedback = {
   technical_accuracy: number; completeness: number; clarity: number; reasoning: number; score: number
   strengths: string[]; missing_concepts: string[]; suggestions: string[]

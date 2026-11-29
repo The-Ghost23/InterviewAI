@@ -22,6 +22,10 @@ interviews = Table('interviews', metadata,
     Column('owner_id', PGUUID(as_uuid=True), nullable=True, index=True),
     Column('created_at', DateTime(timezone=True), nullable=False),
     Column('updated_at', DateTime(timezone=True), nullable=False),
+    Column('resume_text', Text, nullable=False, server_default=''),
+    Column('job_description', Text, nullable=False, server_default=''),
+    CheckConstraint('char_length(resume_text) <= 4000', name='resume_text_length'),
+    CheckConstraint('char_length(job_description) <= 3000', name='job_description_length'),
     Column('role', String(100), nullable=False), Column('topic', String(100), nullable=False),
     Column('difficulty', String(20), nullable=False), Column('question_count', Integer, nullable=False),
     Column('question_number', Integer, nullable=False), Column('question', Text, nullable=False),
@@ -107,7 +111,7 @@ def make_database_engine(connection_string: str):
 
 def session_values(session: InterviewSession) -> dict:
     return {key: getattr(session, key) for key in
-            ('id', 'owner_id', 'created_at', 'role', 'topic', 'difficulty', 'question_count',
+            ('id', 'owner_id', 'created_at', 'resume_text', 'job_description', 'role', 'topic', 'difficulty', 'question_count',
              'question_number', 'question', 'model', 'status', 'revision')}
 
 

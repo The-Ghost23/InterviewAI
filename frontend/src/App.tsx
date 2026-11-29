@@ -7,6 +7,7 @@ import { History } from './History'
 import { Progress } from './Progress'
 import { useSlowRequest, useCooldown } from './reliability'
 import { Usage } from './Usage'
+import { ResumeContext } from './ResumeContext'
 import { InterviewRoom } from './InterviewRoom'
 
 type AIStatus = { status: string; model: string }
@@ -18,6 +19,9 @@ function App({ accountId = '' }: { accountId?: string }) {
   const [backend, setBackend] = useState('Checking')
   const [ai, setAI] = useState<AIStatus>({ status: 'checking', model: 'qwen3:4b' })
   const [preferences, setPreferences] = useState<Preferences>(defaults)
+  const [contextReviewed, setContextReviewed] = useState(false)
+  const [extracting, setExtracting] = useState(false)
+  const hasContext = Boolean(preferences.resume_text?.trim() || preferences.job_description?.trim())
   const [session, setSession] = useState<Session | null>(null)
   const [route, setRoute] = useState(() => window.location.hash)
   const [error, setError] = useState('')
@@ -72,7 +76,7 @@ function App({ accountId = '' }: { accountId?: string }) {
 
   async function startInterview(event: FormEvent) {
     event.preventDefault()
-    if (starting.current || cooldown.remaining > 0) return
+    if (starting.current || cooldown.remaining > 0 || extracting || (hasContext && !contextReviewed)) return
     starting.current = true
     setBusy(true)
     setError('')
@@ -98,6 +102,7 @@ function App({ accountId = '' }: { accountId?: string }) {
 
   function focusPractice(value: Preferences) {
     setPreferences(value)
+    setContextReviewed(false)
     backToSetup()
   }
 
@@ -132,7 +137,9 @@ function App({ accountId = '' }: { accountId?: string }) {
                 <label htmlFor="difficulty" className="block">Difficulty<select id="difficulty" value={preferences.difficulty} onChange={e => setPreferences(p => ({ ...p, difficulty: e.target.value }))}><option>Beginner</option><option>Intermediate</option><option>Advanced</option></select></label>
                 <label htmlFor="question-count" className="block">Number of questions<select id="question-count" value={preferences.question_count} onChange={e => setPreferences(p => ({ ...p, question_count: Number(e.target.value) }))}><option value={3}>3 questions · Quick practice</option><option value={5}>5 questions · Focused session</option><option value={10}>10 questions · Deep practice</option></select></label>
                 <p className="text-sm leading-relaxed text-slate-400">Answer each question in your own words, get coaching feedback, and review your results at the end.</p>
-                <button className="primary w-full" disabled={busy || checking || !ready || cooldown.remaining > 0}>{busy ? 'Preparing your first question…' : cooldown.remaining > 0 ? `Try again in ${cooldown.remaining}s` : 'Start interview'}</button>
+                <ResumeContext value={preferences} reviewed={contextReviewed} onReview={setContextReviewed} onBusy={setExtracting} onChange={patch => { setPreferences(previous => ({ ...previous, ...patch })); setContextReviewed(false) }} />
+                {hasContext && !contextReviewed && <p className="text-sm text-amber-200">Review the resume/job text and confirm above to start a tailored interview.</p>}
+                <button className="primary w-full" disabled={busy || checking || extracting || !ready || cooldown.remaining > 0 || (hasContext && !contextReviewed)}>{busy ? 'Preparing your first question…' : cooldown.remaining > 0 ? `Try again in ${cooldown.remaining}s` : 'Start interview'}</button>
               </fieldset>
             </form>
             <div aria-live="polite" className="mt-5">{busy && <p role="status" className="text-slate-300">Your interviewer is preparing. Loading the model for the first time may take a moment.</p>}{error && <p role="alert" className="rounded-xl bg-red-950/60 p-4 text-red-200">{error}<a href="#history" className="mt-3 block underline">Check History before starting again; the first request may have finished.</a></p>}</div>
