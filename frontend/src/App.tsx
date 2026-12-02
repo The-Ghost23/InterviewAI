@@ -1,14 +1,15 @@
-import { useEffect, useRef, useState } from 'react'
+import { lazy, useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
-import './App.css'
+import { LoadBoundary } from './LoadBoundary'
 import { api, ApiError } from './api'
 import type { Preferences, Session, StorageStatus } from './types'
-import { History } from './History'
-import { Progress } from './Progress'
 import { useSlowRequest, useCooldown } from './reliability'
 import { Usage } from './Usage'
 import { ResumeContext } from './ResumeContext'
-import { InterviewRoom } from './InterviewRoom'
+
+const History = lazy(() => import('./History').then(module => ({ default: module.History })))
+const Progress = lazy(() => import('./Progress').then(module => ({ default: module.Progress })))
+const InterviewRoom = lazy(() => import('./InterviewRoom').then(module => ({ default: module.InterviewRoom })))
 
 type AIStatus = { status: string; model: string }
 const defaults: Preferences = { role: 'Software Engineer', topic: 'Data Structures', difficulty: 'Beginner', question_count: 5 }
@@ -66,7 +67,7 @@ function App({ accountId = '' }: { accountId?: string }) {
     setRestoring(true)
     setSession(null)
     api<Session>(`/api/interviews/${encodeURIComponent(id)}`, { signal: controller.signal })
-      .then(data => { setSession(data); setPreferences({ role: data.role, topic: data.topic, difficulty: data.difficulty, question_count: data.question_count }) })
+      .then(data => { if (controller.signal.aborted) return; setSession(data); setPreferences({ role: data.role, topic: data.topic, difficulty: data.difficulty, question_count: data.question_count }) })
       .catch(err => { if (!controller.signal.aborted) setError(err instanceof Error ? err.message : 'Unable to reopen this interview.') })
       .finally(() => { if (!controller.signal.aborted) setRestoring(false) })
     return () => controller.abort()
@@ -116,6 +117,7 @@ function App({ accountId = '' }: { accountId?: string }) {
       </header>
       {(processing.gemini_text || processing.gemini_audio) && <aside className="mt-6 rounded-xl border border-amber-300/20 bg-amber-300/5 p-4 text-sm leading-relaxed text-amber-100">{processing.gemini_text && processing.gemini_audio ? 'Your answers and voice recordings' : processing.gemini_audio ? 'Your voice recordings' : 'Your answers'} are sent to Google Gemini for processing. Google's free-tier terms allow this content to be used to improve its products. Avoid sensitive personal information. You can choose to type instead of recording. <a className="underline" href="https://ai.google.dev/gemini-api/terms" target="_blank" rel="noreferrer">Data-use terms</a></aside>}
       {slow && <p role="status" className="mt-5 rounded-xl bg-white/5 p-4 text-sm text-slate-300">This is taking longer than usual. The free backend may be waking up. Please keep this page open; no automatic resubmission will be made.</p>}
+      <LoadBoundary key={route} label={inProgress ? 'progress' : inHistory ? 'interview history' : inRoom ? 'interview room' : 'practice setup'}>
       {inProgress ? <Progress storage={storage} onPractice={focusPractice} /> : inHistory ? <History storage={storage} accountId={accountId} /> : inRoom ? (
         <section className="py-10 md:py-14" aria-busy={restoring}>
           <div className="mb-8 flex flex-wrap items-center justify-between gap-4">
@@ -155,6 +157,7 @@ function App({ accountId = '' }: { accountId?: string }) {
           </aside>
         </div>
       </>}
+      </LoadBoundary>
       <footer className="mt-10 border-t border-white/10 pt-6 text-sm text-slate-400">AI feedback · Optional voice answers</footer>
     </main>
   )

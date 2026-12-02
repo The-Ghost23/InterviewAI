@@ -550,3 +550,14 @@ Original interview data is attached inside the PDF as `interviewai-data.json` so
 
 
 Each History entry also has **Download this interview PDF**. This selects only that owner-authorized interview via `session_id` on the export API, with a distinct filename and review title. It works for completed reports and in-progress sessions; incomplete sessions show submitted feedback and the current unanswered question. No new model call occurs. The all-history PDF download remains available. Selected downloads validate that the returned record matches the selection, support cancellation, and prevent concurrent history changes in the same view.
+
+
+## Day 16 — release performance and regression checks
+
+The signed-in workspace, History, Progress and InterviewRoom are loaded on demand. Login keeps its styles without downloading the interview screens. Visible loading states and error boundaries handle unavailable screen modules; recovery is an explicit reload, with no automatic page reload or model-request retry. Previously saved browser-tab drafts and server interviews are retained. Changing routes resets the screen error boundary. Late session responses after navigation are ignored.
+
+From `frontend`, run `npm run check:release` before publishing. This runs the frontend tests, production build, lint and a manifest-based bundle check. The initial JavaScript import graph must remain below 500 KB uncompressed and 150 KB gzip; individual JavaScript chunks must remain below 500 KB, and workspace/screens must remain dynamic imports. These are asset-size budgets, not measured loading-time promises. PDF code remains lazy-loaded. Build output and its manifest stay ignored by Git.
+
+Release regression tests exercise lazy-screen loading/failure, starting an interview, submitting an answer, advancing, restoring a selected interview and its tab draft, ignoring late restoration, and selected/all-history PDF actions. These UI integration tests use synthetic sessions and mocked API/download boundaries; existing PDF tests verify actual PDF assembly separately. They do not verify a deployed Google login or real-device rendering.
+
+After deployment, check on desktop and a phone: sign in with email and Google; start a short session; submit an answer and use the timer; navigate to History and resume; finish and inspect the report/Progress; download both selected and all-history PDFs and open them; sign out and verify private screens disappear. Confirm saved history after a refresh. No new environment variables, migrations, model changes or paid services are required for Day 16. Nothing needs changing in Render for this frontend-only release.

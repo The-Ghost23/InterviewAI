@@ -4,6 +4,7 @@ import tailwindcss from '@tailwindcss/vite'
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  build: { manifest: true },
   optimizeDeps: { include: ['pdf-lib'] },
   server: {
     host: '127.0.0.1',

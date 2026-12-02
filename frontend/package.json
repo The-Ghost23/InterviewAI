@@ -9,7 +9,8 @@
     "lint": "oxlint",
     "preview": "vite preview",
     "test": "node --test tests/*.test.mjs && vitest run auth-tests",
-    "test:auth": "vitest run auth-tests"
+    "test:auth": "vitest run auth-tests",
+    "check:release": "npm test && npm run build && npm run lint && node scripts/check-bundle.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.119.2",
