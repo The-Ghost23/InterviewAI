@@ -5,6 +5,7 @@ import { useVoice } from './useVoice'
 import { useAnswerDraft } from './drafts'
 import { useSlowRequest, useCooldown } from './reliability'
 import { ImprovementPlan } from './ImprovementPlan'
+import { PracticeTimer } from './PracticeTimer'
 import type { Feedback, Session, Preferences } from './types'
 
 const categories = [
@@ -33,13 +34,14 @@ export function InterviewRoom({ session, onUpdate, persistent, accountId = '', o
   const [recovering, setRecovering] = useState(false)
   const [busy, setBusy] = useState<'answer' | 'next' | null>(null)
   const [error, setError] = useState('')
+  const [confirmUnknown, setConfirmUnknown] = useState(false)
   const slow = useSlowRequest(busy !== null || recovering)
   const pending = useRef(false)
   const controller = useRef<AbortController | null>(null)
   const reviewTurns = useRef(new Map<number, HTMLDetailsElement>())
   function reviewQuestion(number: number) {
     const element = reviewTurns.current.get(number)
-    if (element) { element.open = true; element.scrollIntoView?.({ behavior: 'smooth', block: 'start' }); element.querySelector('summary')?.focus() }
+    if (element) { element.open = true; element.scrollIntoView?.({ behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' }); element.querySelector('summary')?.focus() }
   }
   const resultHeading = useRef<HTMLHeadingElement>(null)
   const current = session.history.find(turn => turn.question_number === session.question_number)
@@ -47,13 +49,15 @@ export function InterviewRoom({ session, onUpdate, persistent, accountId = '', o
   const voice = useVoice(`${session.id}:${session.question_number}:${session.status}`, answer, setAnswer)
   const dictating = voice.phase !== 'idle' || voice.transcribing
 
-  useEffect(() => { setError('') }, [session.id, session.question_number])
+  useEffect(() => { setError(''); setConfirmUnknown(false) }, [session.id, session.question_number])
   useEffect(() => () => controller.current?.abort(), [])
   useEffect(() => { if (current || complete) resultHeading.current?.focus() }, [current, complete])
 
-  async function perform(action: 'answer' | 'next') {
+  async function perform(action: 'answer' | 'next', submittedAnswer = answer.trim()) {
     if (pending.current || dictating || recovering || cooldown.remaining > 0) return
+    if (action === 'answer' && submittedAnswer.length < 2) return
     voice.pause()
+    setConfirmUnknown(false)
     pending.current = true
     setBusy(action)
     setError('')
@@ -62,7 +66,7 @@ export function InterviewRoom({ session, onUpdate, persistent, accountId = '', o
     try {
       const updated = await api<Session>(`/api/interviews/${session.id}/${action === 'answer' ? 'answers' : 'next'}`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: abort.signal,
-        body: JSON.stringify({ question_number: session.question_number, ...(action === 'answer' ? { answer: answer.trim() } : {}) }),
+        body: JSON.stringify({ question_number: session.question_number, ...(action === 'answer' ? { answer: submittedAnswer } : {}) }),
       })
       if (!abort.signal.aborted) { if (action === 'answer') clear(); onUpdate(updated) }
     } catch (err) {
@@ -107,6 +111,7 @@ export function InterviewRoom({ session, onUpdate, persistent, accountId = '', o
         <div className="mb-6 flex flex-wrap items-center justify-between gap-3"><p className="text-sm font-semibold text-violet-200">Question {session.question_number} of {session.question_count}</p><span className="tag">{session.difficulty}</span></div>
         <div className="mb-8 h-1.5 overflow-hidden rounded-full bg-white/10" role="progressbar" aria-label="Answers submitted" aria-valuemin={0} aria-valuemax={session.question_count} aria-valuenow={session.history.length}><div className="h-full rounded-full bg-violet-400" style={{ width: `${session.history.length / session.question_count * 100}%` }} /></div>
         <h2 className="text-2xl font-medium leading-relaxed md:text-3xl">{session.question}</h2>
+        <PracticeTimer key={session.id} questionNumber={session.question_number} answered={!!current} />
         <div className="mt-5 flex flex-wrap items-center gap-3">
           <button type="button" className="secondary" disabled={!voice.canSpeak || dictating || busy !== null} onClick={() => voice.speaking ? voice.cancelSpeech() : voice.speak(session.question)}>{voice.speaking ? 'Stop reading' : 'Read question aloud'}</button>
           {!voice.canSpeak && <p className="text-sm text-slate-400">Reading aloud is unavailable in this browser.</p>}
@@ -117,7 +122,7 @@ export function InterviewRoom({ session, onUpdate, persistent, accountId = '', o
           <p className="mt-5 text-sm text-slate-400">Your next question may build on this answer or explore another concept. Follow-ups count toward your selected question total.</p>
           <button type="button" className="primary mt-6 w-full" disabled={busy !== null || recovering || cooldown.remaining > 0} onClick={() => void perform('next')}>{busy === 'next' ? 'Preparing your next question…' : 'Next question'}</button>
         </> : <form onSubmit={submit} className="mt-8">
-          <label htmlFor="answer" className="block font-semibold">Your answer</label><p id="answer-help" className="mb-3 mt-2 text-sm text-slate-400">Explain the core idea, your reasoning, and an example if helpful. Up to 4,000 characters.</p>
+          <label htmlFor="answer" className="block font-semibold">Your answer</label><p id="answer-help" className="mb-3 mt-2 text-sm text-slate-400">Explain the core idea, your reasoning, and an example if helpful. Up to 4,000 characters. Press Ctrl or ⌘ + Enter in the answer box to submit.</p>
           <div className="voice-panel mb-4">
             <div className="flex flex-wrap items-center gap-3">
               <button type="button" className="secondary" disabled={!voice.canRecord || busy !== null || voice.transcribing || voice.phase === 'stopping' || (voice.phase === 'idle' && voice.server !== 'ready')} onClick={() => voice.phase === 'idle' ? voice.startRecording() : voice.stopRecording()}>{voice.phase === 'requesting' ? 'Cancel recording' : voice.phase === 'recording' ? 'Stop and transcribe' : voice.phase === 'stopping' ? 'Finishing recording…' : voice.transcribing ? 'Transcribing…' : 'Record answer'}</button>
@@ -129,9 +134,19 @@ export function InterviewRoom({ session, onUpdate, persistent, accountId = '', o
             {voice.server !== 'ready' && <div className="mt-3"><p className="text-sm text-amber-200">{voice.server === 'checking' ? 'Checking voice connection…' : 'Voice transcription is unavailable on the server. You can still type your answer.'}</p><button type="button" className="secondary mt-2" disabled={voice.server === 'checking'} onClick={() => void voice.checkServer()}>Check voice connection</button></div>}
             {voice.retryAvailable && <button type="button" className="secondary mt-3" disabled={dictating || busy !== null || voice.retryAfter > 0} onClick={() => voice.retry()}>{voice.retryAfter > 0 ? `Retry transcription in ${voice.retryAfter}s` : 'Retry transcription'}</button>}
           </div>
-          <textarea id="answer" value={answer} onChange={e => setAnswer(e.target.value)} required minLength={2} maxLength={4000} rows={8} disabled={busy !== null || dictating} aria-describedby="answer-help answer-count" placeholder="Walk your interviewer through your thinking…" />
+          <textarea id="answer" value={answer} onKeyDown={event => {
+            if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing) {
+              event.preventDefault()
+              if (!busy && !dictating && !recovering && cooldown.remaining === 0 && answer.trim().length >= 2) event.currentTarget.form?.requestSubmit()
+            }
+          }} onChange={e => { setAnswer(e.target.value); setConfirmUnknown(false) }} required minLength={2} maxLength={4000} rows={8} disabled={busy !== null || dictating} aria-describedby="answer-help answer-count" placeholder="Walk your interviewer through your thinking…" />
           <p id="answer-count" className="mt-2 text-right text-sm text-slate-400">{answer.length} / 4,000</p>
           <button className="primary mt-4 w-full" disabled={busy !== null || dictating || recovering || cooldown.remaining > 0 || answer.trim().length < 2}>{busy === 'answer' ? 'Reviewing your answer…' : 'Submit answer'}</button>
+          <button type="button" className="secondary mt-3 w-full" disabled={busy !== null || dictating || recovering || cooldown.remaining > 0} onClick={() => setConfirmUnknown(true)}>I don’t know this answer</button>
+          {confirmUnknown && <div className="voice-panel mt-3" role="group" aria-label="Confirm unanswered question">
+            <p className="text-sm text-slate-300">Submit “I don’t know.” instead of your draft? This receives normal AI feedback, affects your practice score, and counts toward your question total. Then choose Next question to move to another concept. Normal request limits apply.</p>
+            <div className="mt-3 flex flex-wrap gap-3"><button type="button" className="secondary" disabled={busy !== null || dictating || recovering || cooldown.remaining > 0} onClick={() => void perform('answer', "I don't know.")}>Submit “I don’t know”</button><button type="button" className="secondary" onClick={() => setConfirmUnknown(false)}>Keep working</button></div>
+          </div>}
         </form>}
       </>}
       {voice.error && <p role="alert" className="mt-4 rounded-xl border border-amber-400/30 bg-amber-400/5 p-4 text-amber-200">{voice.error}</p>}
