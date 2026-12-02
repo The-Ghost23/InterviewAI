@@ -10,7 +10,7 @@ def session_row(session: InterviewSession) -> dict:
     summary = session.summary
     return dict(id=session.id, created_at=session.created_at, role=session.role, topic=session.topic,
                 difficulty=session.difficulty, model=session.model, status=session.status,
-                answered=len(session.history), score=summary['overall_score'] if summary else None,
+                answered=len(session.history), practice_focus=session.practice_focus, score=summary['overall_score'] if summary else None,
                 categories=summary['category_scores'] if summary else None)
 
 
@@ -50,6 +50,8 @@ def build_progress(rows: list[dict]) -> dict:
                 model=latest['model'], recent_average=recent, previous_average=previous,
                 change=round(recent - previous, 1), interviews_per_group=3)
     return dict(scope=dict(limit=LIMIT, count=len(visible), has_more=len(ordered)>LIMIT),
+        focused_interviews=sum(bool(row.get('practice_focus')) for row in visible),
+        focused_practice=[dict(id=row['id'], topic=row['topic'], focus=row['practice_focus'], status=row['status'], score=row['score']) for row in visible if row.get('practice_focus')][:10],
         total_interviews=len(visible), completed_interviews=len(completed),
         in_progress_interviews=sum(row['status'] != 'completed' for row in visible),
         answers_submitted=sum(row['answered'] for row in visible),

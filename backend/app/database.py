@@ -22,6 +22,8 @@ interviews = Table('interviews', metadata,
     Column('owner_id', PGUUID(as_uuid=True), nullable=True, index=True),
     Column('created_at', DateTime(timezone=True), nullable=False),
     Column('updated_at', DateTime(timezone=True), nullable=False),
+    Column('practice_focus', Text, nullable=False, server_default=''),
+    CheckConstraint('char_length(practice_focus) <= 240', name='practice_focus_length'),
     Column('resume_text', Text, nullable=False, server_default=''),
     Column('job_description', Text, nullable=False, server_default=''),
     CheckConstraint('char_length(resume_text) <= 4000', name='resume_text_length'),
@@ -111,7 +113,7 @@ def make_database_engine(connection_string: str):
 
 def session_values(session: InterviewSession) -> dict:
     return {key: getattr(session, key) for key in
-            ('id', 'owner_id', 'created_at', 'resume_text', 'job_description', 'role', 'topic', 'difficulty', 'question_count',
+            ('id', 'owner_id', 'created_at', 'practice_focus', 'resume_text', 'job_description', 'role', 'topic', 'difficulty', 'question_count',
              'question_number', 'question', 'model', 'status', 'revision')}
 
 
@@ -212,7 +214,7 @@ class DatabaseStore:
         # Bound and owner-filter before joining turns. Read only numeric ratings,
         # not answers or feedback prose. Python rounding matches saved reports.
         recent = select(interviews.c.id, interviews.c.created_at, interviews.c.role,
-            interviews.c.topic, interviews.c.difficulty, interviews.c.model, interviews.c.status
+            interviews.c.topic, interviews.c.difficulty, interviews.c.model, interviews.c.status, interviews.c.practice_focus
         ).where(interviews.c.owner_id == owner_id).order_by(
             interviews.c.created_at.desc(), interviews.c.id.desc()).limit(LIMIT + 1).subquery()
         query = select(*recent.c, turns.c.question_number,

@@ -232,7 +232,7 @@ async def provider_quota(request: Request, exc: provider.ModelQuotaExceeded):
 
 def context_fields(value):
     # Preserve ordinary interview prompts and call signatures when no context exists.
-    return {key: getattr(value, key) for key in ('resume_text', 'job_description') if getattr(value, key)}
+    return {key: getattr(value, key) for key in ('resume_text', 'job_description', 'practice_focus') if getattr(value, key)}
 
 
 @app.post('/api/resume/extract')
@@ -268,3 +268,12 @@ async def extract_resume(request: Request, user: UUID = Depends(current_user)):
         raise HTTPException(502, str(exc)) from None
     except gemini.GeminiUnavailable as exc:
         raise HTTPException(503, str(exc)) from None
+
+
+@app.get('/api/interviews/{session_id}/plan')
+async def improvement_plan(session_id: UUID, user: UUID = Depends(current_user)):
+    from .improvement import build_plan
+    session = await require_session(session_id, user)
+    if session.status != 'completed' or not session.history:
+        raise HTTPException(409, 'Complete this interview before opening its improvement plan.')
+    return build_plan(session)

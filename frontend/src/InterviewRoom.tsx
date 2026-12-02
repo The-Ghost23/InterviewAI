@@ -4,7 +4,8 @@ import { api, ApiError } from './api'
 import { useVoice } from './useVoice'
 import { useAnswerDraft } from './drafts'
 import { useSlowRequest, useCooldown } from './reliability'
-import type { Feedback, Session } from './types'
+import { ImprovementPlan } from './ImprovementPlan'
+import type { Feedback, Session, Preferences } from './types'
 
 const categories = [
   ['technical_accuracy', 'Technical accuracy'], ['completeness', 'Completeness'],
@@ -26,7 +27,7 @@ function FeedbackCard({ feedback }: { feedback: Feedback }) {
   </div>
 }
 
-export function InterviewRoom({ session, onUpdate, persistent, accountId = '' }: { session: Session; onUpdate: (session: Session) => void; persistent: boolean; accountId?: string }) {
+export function InterviewRoom({ session, onUpdate, persistent, accountId = '', onPractice }: { onPractice?: (preferences: Preferences) => void; session: Session; onUpdate: (session: Session) => void; persistent: boolean; accountId?: string }) {
   const { answer, setAnswer, clear } = useAnswerDraft(accountId, session.id, session.question_number)
   const cooldown = useCooldown()
   const [recovering, setRecovering] = useState(false)
@@ -35,6 +36,11 @@ export function InterviewRoom({ session, onUpdate, persistent, accountId = '' }:
   const slow = useSlowRequest(busy !== null || recovering)
   const pending = useRef(false)
   const controller = useRef<AbortController | null>(null)
+  const reviewTurns = useRef(new Map<number, HTMLDetailsElement>())
+  function reviewQuestion(number: number) {
+    const element = reviewTurns.current.get(number)
+    if (element) { element.open = true; element.scrollIntoView?.({ behavior: 'smooth', block: 'start' }); element.querySelector('summary')?.focus() }
+  }
   const resultHeading = useRef<HTMLHeadingElement>(null)
   const current = session.history.find(turn => turn.question_number === session.question_number)
   const complete = session.status === 'completed'
@@ -93,10 +99,10 @@ export function InterviewRoom({ session, onUpdate, persistent, accountId = '' }:
         <p className="mt-6 text-4xl font-semibold text-violet-200">{session.summary.overall_score}<span className="text-lg text-slate-400"> / 10 overall</span></p>
         <p className="mt-3 text-slate-300">You answered {session.summary.answered} of {session.question_count} questions.</p>
         <dl className="mt-6 grid grid-cols-2 gap-3">{categories.map(([key, label]) => <div key={key} className="rounded-lg bg-white/5 p-3"><dt className="text-sm text-slate-300">Average {label.toLowerCase()}</dt><dd className="mt-1 font-semibold">{session.summary!.category_scores[key]} / 10</dd></div>)}</dl>
-        <Notes title="Your next practice steps" notes={session.summary.suggestions} />
+        <ImprovementPlan key={session.id} sessionId={session.id} onPractice={onPractice} onReview={reviewQuestion} />
         <p className="mt-5 text-sm leading-relaxed text-slate-400">Scores are equal-weight averages of AI coaching ratings, not a validated assessment. Review the feedback alongside each answer.</p>
         <h3 className="mb-4 mt-8 text-xl font-semibold">Review your interview</h3>
-        {session.history.map(turn => <details key={turn.question_number} className="review-turn"><summary>Question {turn.question_number} · {turn.feedback.score} / 10</summary><p className="mt-4 text-lg font-medium">{turn.question}</p><h4 className="mb-2 mt-4 font-semibold text-violet-200">Your answer</h4><p className="whitespace-pre-wrap break-words text-slate-300">{turn.answer}</p><FeedbackCard feedback={turn.feedback} /></details>)}
+        {session.history.map(turn => <details key={turn.question_number} ref={node => { if (node) reviewTurns.current.set(turn.question_number, node); else reviewTurns.current.delete(turn.question_number) }} className="review-turn"><summary>Question {turn.question_number} · {turn.feedback.score} / 10</summary><p className="mt-4 text-lg font-medium">{turn.question}</p><h4 className="mb-2 mt-4 font-semibold text-violet-200">Your answer</h4><p className="whitespace-pre-wrap break-words text-slate-300">{turn.answer}</p><FeedbackCard feedback={turn.feedback} /></details>)}
       </> : <>
         <div className="mb-6 flex flex-wrap items-center justify-between gap-3"><p className="text-sm font-semibold text-violet-200">Question {session.question_number} of {session.question_count}</p><span className="tag">{session.difficulty}</span></div>
         <div className="mb-8 h-1.5 overflow-hidden rounded-full bg-white/10" role="progressbar" aria-label="Answers submitted" aria-valuemin={0} aria-valuemax={session.question_count} aria-valuenow={session.history.length}><div className="h-full rounded-full bg-violet-400" style={{ width: `${session.history.length / session.question_count * 100}%` }} /></div>
@@ -135,6 +141,6 @@ export function InterviewRoom({ session, onUpdate, persistent, accountId = '' }:
       {error && <button type="button" className="secondary mt-4" disabled={busy !== null || recovering || dictating} onClick={() => void checkSavedProgress()}>{recovering ? 'Checking saved progress…' : 'Check saved progress'}</button>}
       <div aria-live="polite">{busy && <p role="status" className="mt-4 text-slate-300">{busy === 'answer' ? 'Your AI interviewer is reviewing your answer. This may take a moment.' : 'Your interviewer is preparing a different question.'}</p>}{error && <p role="alert" className="mt-4 rounded-xl bg-red-950/60 p-4 text-red-200">{error} Retry this action, or refresh to check the latest session. Repeating the same submission will not create a second answer.</p>}</div>
     </section>
-    <aside className="panel h-fit"><p className="eyebrow">Your interview</p><h2 className="mb-6 text-xl font-semibold">Practice with purpose</h2>{(session.resume_text || session.job_description) && <details className="mb-5 text-sm"><summary className="cursor-pointer text-violet-200">Reviewed interview context</summary><p className="mt-2 text-slate-400">Questions are tailored to these references. Feedback still grades your answer to the actual question.</p>{session.resume_text && <><h3 className="mt-3 font-semibold">Resume</h3><p className="mt-2 whitespace-pre-wrap break-words text-slate-300">{session.resume_text}</p></>}{session.job_description && <><h3 className="mt-3 font-semibold">Job description</h3><p className="mt-2 whitespace-pre-wrap break-words text-slate-300">{session.job_description}</p></>}</details>}<dl className="space-y-4"><div className="status-row"><dt>Role</dt><dd>{session.role}</dd></div><div className="status-row"><dt>Topic</dt><dd>{session.topic}</dd></div><div className="status-row"><dt>Difficulty</dt><dd>{session.difficulty}</dd></div><div className="status-row"><dt>Answers submitted</dt><dd>{session.history.length} / {session.question_count}</dd></div><div className="status-row"><dt>Session</dt><dd>{complete ? 'Complete' : 'In progress'}</dd></div></dl><p className="mt-6 break-all text-sm text-slate-400">Session ID: {session.id}</p><p className="mt-4 text-sm leading-relaxed text-slate-400">{persistent ? 'Your interview is saved to Supabase. It remains available after a backend restart; reopen it from History.' : 'Temporary storage: submitted progress survives refresh, but clears after a backend restart or four hours.'}</p></aside>
+    <aside className="panel h-fit"><p className="eyebrow">Your interview</p><h2 className="mb-6 text-xl font-semibold">Practice with purpose</h2>{(session.resume_text || session.job_description) && <details className="mb-5 text-sm"><summary className="cursor-pointer text-violet-200">Reviewed interview context</summary><p className="mt-2 text-slate-400">Questions are tailored to these references. Feedback still grades your answer to the actual question.</p>{session.resume_text && <><h3 className="mt-3 font-semibold">Resume</h3><p className="mt-2 whitespace-pre-wrap break-words text-slate-300">{session.resume_text}</p></>}{session.job_description && <><h3 className="mt-3 font-semibold">Job description</h3><p className="mt-2 whitespace-pre-wrap break-words text-slate-300">{session.job_description}</p></>}</details>}<dl className="space-y-4">{session.practice_focus && <div className="status-row"><dt>Practice focus</dt><dd>{session.practice_focus}</dd></div>}<div className="status-row"><dt>Role</dt><dd>{session.role}</dd></div><div className="status-row"><dt>Topic</dt><dd>{session.topic}</dd></div><div className="status-row"><dt>Difficulty</dt><dd>{session.difficulty}</dd></div><div className="status-row"><dt>Answers submitted</dt><dd>{session.history.length} / {session.question_count}</dd></div><div className="status-row"><dt>Session</dt><dd>{complete ? 'Complete' : 'In progress'}</dd></div></dl><p className="mt-6 break-all text-sm text-slate-400">Session ID: {session.id}</p><p className="mt-4 text-sm leading-relaxed text-slate-400">{persistent ? 'Your interview is saved to Supabase. It remains available after a backend restart; reopen it from History.' : 'Temporary storage: submitted progress survives refresh, but clears after a backend restart or four hours.'}</p></aside>
   </div>
 }

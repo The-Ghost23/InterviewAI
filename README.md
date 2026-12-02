@@ -1,4 +1,4 @@
-# InterviewAI — Days 1–12
+# InterviewAI — Days 1–13
 
 A mock-interview application with local AI feedback and optional browser voice built with React, TypeScript, Vite, Tailwind CSS, FastAPI, and Ollama Qwen3 4B.
 
@@ -510,3 +510,18 @@ Only the latest answer (up to 1,600 characters, with truncation explicitly marke
 There is no extra AI call, additional question slot, automatic submission/retry, new environment variable, model change or database migration. A next question uses the existing single request attempt. Cached successful retries still use none; failures preserve the answered question and feedback for an explicit retry. Ownership checks and revision conflict protection stay in effect. Follow-up guidance is reconstructed from saved history after a restart. Deploy the backend first, then the frontend when ready; this change uses the existing API response shape.
 
 Validation covers intent selection, bounded context, untrusted prompt data, duplicate rejection, owner isolation, request accounting/idempotency, failure recovery, unchanged question totals, saved-history reconstruction and frontend next-action behavior. Test against Render's Python 3.12 in addition to local Python 3.14 before deploying.
+
+
+## Day 13 — evidence-linked improvement plans
+
+Completed reports include a plan built from saved feedback without an extra AI request. The owner-authenticated `GET /api/interviews/{id}/plan` endpoint returns up to three noted strengths and three practice priorities. Repeated notes are grouped case-insensitively with whitespace normalized. Frequent notes come first; ties use source-answer scores (lower for priorities, higher for strengths), then question order. This coaching heuristic is not a validated ranking of ability.
+
+Priorities use missing-concept notes when available; otherwise the screen labels them as suggestions for extending practice rather than confirmed gaps. Each links to up to three source questions. **Review question** opens the saved question, answer and feedback. Steps ask you to verify the note, review the concept, explain an example and practise again. The app does not generate new factual explanations or invent evidence. Plans reconstruct from stored history after refresh/restart. Plan errors can be retried while the original report remains readable.
+
+**Set up practice for priority** fills an editable three-question setup using the original role, topic and difficulty plus a practice focus up to 240 characters. It does not start an interview or copy resume/job text. Review the focus, then start normally. The first question targets the focus; Day 12 move-on guidance takes priority later so inability to answer does not trap you on that concept. Feedback still grades the actual question and answer rather than assuming the note is correct.
+
+Progress lists up to ten recent focused sessions and their total within the existing latest-200-interview window, including unfinished work and valid zero scores. These records identify practice context; scores do not establish concept mastery or causal improvement. Existing topic averages and matched-session comparisons keep their existing interpretation.
+
+Migration `0005_practice_focus` adds one bounded private text column, defaulting empty for old interviews. It has already been applied to the configured Supabase database. For another database, configure its private `DATABASE_URL` and run `uv run --locked alembic upgrade head` from `backend` before deploying. Deploy Render before Vercel. No new environment variables, model changes, paid services or quotas are required.
+
+Validation covers completed-only access, account isolation, no model/quota use when reading plans, note grouping and limits, suggestion fallback, private-context exclusion, focus validation and prompt boundaries, live Supabase persistence and reconstructed plans, progress parity, evidence navigation, editable setup without auto-submission, error/retry states and navigation cancellation. Runtime checks include Render's Python 3.12.

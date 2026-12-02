@@ -85,7 +85,7 @@ def test_real_supabase_roundtrip_restart_and_conflict():
     try:
         store.check()
         owner=uuid4(); other=uuid4()
-        session=store.create(SessionRequest(role='Integration test',question_count=1,resume_text='Synthetic Python project.',job_description='Synthetic backend role.'),'Explain a stack.','test-fixture',owner)
+        session=store.create(SessionRequest(role='Integration test',question_count=1,resume_text='Synthetic Python project.',job_description='Synthetic backend role.',practice_focus='Explain FIFO with an example.'),'Explain a stack.','test-fixture',owner)
         turn=Turn(question_number=1,question=session.question,answer='A stack is last in first out.',feedback=feedback())
         completed=store.save(session.model_copy(update={'history':(turn,),'status':'completed'}))
         assert completed.revision==1
@@ -99,6 +99,9 @@ def test_real_supabase_roundtrip_restart_and_conflict():
             assert all(item.id != session.id for item in restarted.list(25,0,other))
             with pytest.raises(RevisionConflict):
                 restarted.save(completed.model_copy(update={"owner_id":other}))
+            assert restored.practice_focus == 'Explain FIFO with an example.'
+            from app.improvement import build_plan
+            assert build_plan(restored) == build_plan(completed)
             assert restored.resume_text == 'Synthetic Python project.'
             assert restored.job_description == 'Synthetic backend role.'
             assert restored==completed
@@ -107,6 +110,8 @@ def test_real_supabase_roundtrip_restart_and_conflict():
             assert follow_up_context(restored) == follow_up_context(completed)
             from app.progress import build_progress
             progress=build_progress(restarted.progress_rows(owner))
+            assert progress['focused_interviews']==1
+            assert progress['focused_practice'][0]['focus']=='Explain FIFO with an example.'
             assert progress['completed_interviews']==1 and progress['average_score']==7
             assert progress['categories']==restored.summary['category_scores']
             assert build_progress(restarted.progress_rows(other))['total_interviews']==0
