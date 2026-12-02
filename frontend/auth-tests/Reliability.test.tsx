@@ -75,3 +75,18 @@ it('ignores a saved-progress response after leaving the interview', async () => 
     expect(update).not.toHaveBeenCalled()
     expect(sessionStorage.getItem('interviewai-answer:user-a:interview-a:1')).toBe('Keep this draft.')
 })
+
+it('explains follow-ups and uses the existing next action without extra question slots',async()=>{
+    const feedback={technical_accuracy:8,completeness:8,clarity:8,reasoning:8,score:8,strengths:['Clear.'],missing_concepts:[],suggestions:['Give an example.']}
+    const saved={...session,status:'feedback' as const,history:[{question_number:1,question:session.question,answer:'A stack uses LIFO.',feedback}]}
+    const next={...session,question_number:2,question:'Show a concrete LIFO example.',history:saved.history}
+    mocks.api.mockResolvedValue(next)
+    const update=vi.fn()
+    render(<InterviewRoom session={saved} onUpdate={update} persistent accountId="user-a"/>)
+    expect(screen.getByText(/Follow-ups count toward your selected question total/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button',{name:'Next question'}))
+    await waitFor(()=>expect(update).toHaveBeenCalledWith(next))
+    expect(mocks.api).toHaveBeenCalledTimes(1)
+    expect(mocks.api.mock.calls[0][0]).toBe('/api/interviews/interview-a/next')
+    expect(JSON.parse(mocks.api.mock.calls[0][1].body)).toEqual({question_number:1})
+})

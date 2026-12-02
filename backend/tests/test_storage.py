@@ -103,6 +103,8 @@ def test_real_supabase_roundtrip_restart_and_conflict():
             assert restored.job_description == 'Synthetic backend role.'
             assert restored==completed
             assert restored.summary['overall_score']==7
+            from app.follow_up import follow_up_context
+            assert follow_up_context(restored) == follow_up_context(completed)
             from app.progress import build_progress
             progress=build_progress(restarted.progress_rows(owner))
             assert progress['completed_interviews']==1 and progress['average_score']==7
