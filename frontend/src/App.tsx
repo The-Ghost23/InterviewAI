@@ -116,7 +116,7 @@ function App({ accountId = '' }: { accountId?: string }) {
       </header>
       {(processing.gemini_text || processing.gemini_audio) && <aside className="mt-6 rounded-xl border border-amber-300/20 bg-amber-300/5 p-4 text-sm leading-relaxed text-amber-100">{processing.gemini_text && processing.gemini_audio ? 'Your answers and voice recordings' : processing.gemini_audio ? 'Your voice recordings' : 'Your answers'} are sent to Google Gemini for processing. Google's free-tier terms allow this content to be used to improve its products. Avoid sensitive personal information. You can choose to type instead of recording. <a className="underline" href="https://ai.google.dev/gemini-api/terms" target="_blank" rel="noreferrer">Data-use terms</a></aside>}
       {slow && <p role="status" className="mt-5 rounded-xl bg-white/5 p-4 text-sm text-slate-300">This is taking longer than usual. The free backend may be waking up. Please keep this page open; no automatic resubmission will be made.</p>}
-      {inProgress ? <Progress storage={storage} onPractice={focusPractice} /> : inHistory ? <History storage={storage} /> : inRoom ? (
+      {inProgress ? <Progress storage={storage} onPractice={focusPractice} /> : inHistory ? <History storage={storage} accountId={accountId} /> : inRoom ? (
         <section className="py-10 md:py-14" aria-busy={restoring}>
           <div className="mb-8 flex flex-wrap items-center justify-between gap-4">
             <div><p className="eyebrow">Interview room</p><h1 ref={heading} tabIndex={-1} className="text-3xl font-semibold tracking-tight md:text-4xl">Take a breath. You’ve got this.</h1></div>

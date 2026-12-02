@@ -81,3 +81,12 @@ it('connection checks use a short timeout while generation keeps its longer dead
   expect(timeouts.mock.calls.map(call=>call[0])).toEqual([20_000,240_000])
   timeouts.mockRestore()
 })
+
+it('uncertain DELETE requests instruct history refresh and are never replayed',async()=>{
+ auth.getSession.mockResolvedValue({data:{session:{access_token:'test-token'}},error:null})
+ const fetch=vi.fn().mockRejectedValue(new DOMException('Timeout','TimeoutError'))
+ vi.stubGlobal('fetch',fetch)
+ const {api}=await import('../src/api')
+ await expect(api('/api/interviews/one',{method:'DELETE'})).rejects.toThrow(/Refresh history/)
+ expect(fetch).toHaveBeenCalledTimes(1)
+})

@@ -1,6 +1,8 @@
 """Temporary, single-process interview sessions. A restart clears all data."""
 from __future__ import annotations
 
+import threading
+from functools import wraps
 from collections import OrderedDict
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -64,6 +66,14 @@ class SessionBusy(Exception):
     pass
 
 
+def locked(method):
+    @wraps(method)
+    def call(self, *args, **kwargs):
+        with self._state_lock:
+            return method(self, *args, **kwargs)
+    return call
+
+
 class SessionStore:
     persistent = False
     backend = 'memory'
@@ -71,11 +81,13 @@ class SessionStore:
     def __init__(self, capacity: int = 100, ttl: timedelta = timedelta(hours=4)):
         from .usage import MemoryUsage
         self.usage = MemoryUsage()
+        self._state_lock = threading.RLock()
         self.capacity = capacity
         self.ttl = ttl
         self._sessions: OrderedDict[UUID, InterviewSession] = OrderedDict()
         self._busy: set[UUID] = set()
 
+    @locked
     def create(self, request: SessionRequest, question: str, model: str, owner_id: UUID | None = None) -> InterviewSession:
         session = InterviewSession(**request.model_dump(), owner_id=owner_id, id=uuid4(),
                                    created_at=datetime.now(timezone.utc), question=question, model=model)
@@ -84,6 +96,7 @@ class SessionStore:
             self._sessions.popitem(last=False)
         return session
 
+    @locked
     def get(self, session_id: UUID, owner_id: UUID | None = None) -> InterviewSession | None:
         session = self._sessions.get(session_id)
         if session and datetime.now(timezone.utc) - session.created_at >= self.ttl:
@@ -91,6 +104,7 @@ class SessionStore:
             return None
         return session if session and session.owner_id == owner_id else None
 
+    @locked
     def save(self, session: InterviewSession) -> InterviewSession:
         # Never resurrect a session that expired or was evicted during inference.
         if self.get(session.id, session.owner_id) is None:
@@ -102,9 +116,26 @@ class SessionStore:
     def check(self):
         return None
 
-    def list(self, limit: int, offset: int, owner_id: UUID | None = None) -> list[InterviewSession]:
+    @locked
+    def list(self, limit: int, offset: int, owner_id: UUID | None = None, after: tuple[datetime, UUID] | None = None) -> list[InterviewSession]:
         sessions = [session for key in list(self._sessions) if (session := self.get(key, owner_id)) is not None]
+        if after is not None:
+            sessions = [session for session in sessions if (session.created_at, session.id) < after]
         return sorted(sessions, key=lambda session: (session.created_at, session.id), reverse=True)[offset:offset + limit]
+
+    @locked
+    def delete(self, session_id: UUID, owner_id: UUID) -> bool:
+        if self.get(session_id, owner_id) is None:
+            return False
+        del self._sessions[session_id]
+        return True
+
+    @locked
+    def clear_history(self, owner_id: UUID) -> int:
+        ids = [key for key, session in self._sessions.items() if session.owner_id == owner_id]
+        for key in ids:
+            del self._sessions[key]
+        return len(ids)
 
     def consume_usage(self, owner_id):
         self.usage.consume(owner_id)

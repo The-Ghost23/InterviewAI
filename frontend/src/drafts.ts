@@ -16,3 +16,10 @@ export function useAnswerDraft(accountId: string, sessionId: string, question: n
   }
   return { answer, setAnswer, clear: () => setAnswer('') }
 }
+
+export function clearInterviewDrafts(accountId: string, sessionId: string) {
+  try {
+    const prefix = `${PREFIX}${accountId}:${sessionId}:`
+    for (const key of Object.keys(sessionStorage)) if (key.startsWith(prefix)) sessionStorage.removeItem(key)
+  } catch { /* Browser storage can be blocked. */ }
+}

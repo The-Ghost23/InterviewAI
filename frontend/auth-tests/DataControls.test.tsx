@@ -1,0 +1,111 @@
+// @vitest-environment jsdom
+import {afterEach,beforeEach,expect,it,vi} from 'vitest'
+import {cleanup,fireEvent,render,screen,waitFor} from '@testing-library/react'
+import {useState} from 'react'
+import {DataControls} from '../src/DataControls'
+import type {DeleteTarget} from '../src/DataControls'
+import {History} from '../src/History'
+const mocks=vi.hoisted(()=>({api:vi.fn(),download:vi.fn(),changed:vi.fn()}))
+vi.mock('../src/api',async(importOriginal)=>({...await importOriginal<typeof import('../src/api')>(),api:mocks.api}))
+vi.mock('../src/download',()=>({downloadInterviewData:mocks.download}))
+function Harness({initial=null}:{initial?:DeleteTarget}){
+ const[target,setTarget]=useState<DeleteTarget>(initial)
+ return <DataControls accountId="user-a" target={target} onTarget={setTarget} onChanged={mocks.changed} onBusy={()=>{}}/>
+}
+const target={id:'one',label:'Engineer · Python'}
+beforeEach(()=>{mocks.api.mockReset();mocks.download.mockReset();mocks.changed.mockReset();sessionStorage.clear()})
+afterEach(cleanup)
+it('requires exact confirmation and removes only this account/interview draft after success',async()=>{
+ sessionStorage.setItem('interviewai-answer:user-a:one:1','draft')
+ sessionStorage.setItem('interviewai-answer:user-a:two:1','keep')
+ sessionStorage.setItem('interviewai-answer:user-b:one:1','other account')
+ mocks.api.mockResolvedValue({deleted:true})
+ render(<Harness initial={target}/>)
+ const button=screen.getByRole('button',{name:'Delete permanently'})
+ expect((button as HTMLButtonElement).disabled).toBe(true)
+ expect(mocks.api).not.toHaveBeenCalled()
+ fireEvent.change(screen.getByLabelText('Type DELETE to confirm'),{target:{value:'delete'}})
+ expect((button as HTMLButtonElement).disabled).toBe(true)
+ fireEvent.change(screen.getByLabelText('Type DELETE to confirm'),{target:{value:'DELETE'}})
+ fireEvent.click(button)
+ await waitFor(()=>expect(mocks.changed).toHaveBeenCalledOnce())
+ expect(mocks.api.mock.calls[0][0]).toBe('/api/interviews/one')
+ expect(mocks.api.mock.calls[0][1].method).toBe('DELETE')
+ expect(JSON.parse(mocks.api.mock.calls[0][1].body)).toEqual({confirmation:'DELETE'})
+ expect(sessionStorage.getItem('interviewai-answer:user-a:one:1')).toBeNull()
+ expect(sessionStorage.getItem('interviewai-answer:user-a:two:1')).toBe('keep')
+ expect(sessionStorage.getItem('interviewai-answer:user-b:one:1')).toBe('other account')
+})
+it('clears this account drafts only after DELETE ALL confirmation',async()=>{
+ sessionStorage.setItem('interviewai-answer:user-a:one:1','draft')
+ sessionStorage.setItem('interviewai-answer:user-b:one:1','other')
+ mocks.api.mockResolvedValue({deleted_count:3})
+ render(<Harness/>)
+ fireEvent.click(screen.getByRole('button',{name:'Clear saved history'}))
+ fireEvent.change(screen.getByLabelText('Type DELETE ALL to confirm'),{target:{value:'DELETE'}})
+ expect((screen.getByRole('button',{name:'Clear history permanently'}) as HTMLButtonElement).disabled).toBe(true)
+ fireEvent.change(screen.getByLabelText('Type DELETE ALL to confirm'),{target:{value:'DELETE ALL'}})
+ fireEvent.click(screen.getByRole('button',{name:'Clear history permanently'}))
+ await screen.findByText(/History cleared: 3/)
+ expect(sessionStorage.getItem('interviewai-answer:user-a:one:1')).toBeNull()
+ expect(sessionStorage.getItem('interviewai-answer:user-b:one:1')).toBe('other')
+})
+it('cancels without any mutation and does not reuse confirmation after target switches',()=>{
+ const props={accountId:'user-a',onTarget:vi.fn(),onChanged:vi.fn(),onBusy:vi.fn()}
+ const view=render(<DataControls {...props} target={target}/>)
+ fireEvent.change(screen.getByLabelText('Type DELETE to confirm'),{target:{value:'DELETE'}})
+ view.rerender(<DataControls {...props} target={{id:'two',label:'Other interview'}}/>)
+ expect((screen.getByLabelText('Type DELETE to confirm') as HTMLInputElement).value).toBe('')
+ view.rerender(<DataControls {...props} target={{...target}}/>)
+ expect((screen.getByLabelText('Type DELETE to confirm') as HTMLInputElement).value).toBe('')
+ fireEvent.click(screen.getByRole('button',{name:'Cancel deletion'}))
+ expect(props.onTarget).toHaveBeenCalledWith(null)
+ expect(mocks.api).not.toHaveBeenCalled()
+})
+it('preserves drafts and history when deletion fails or returns incomplete data',async()=>{
+ sessionStorage.setItem('interviewai-answer:user-a:one:1','keep')
+ mocks.api.mockResolvedValue({status:'unexpected'})
+ render(<Harness initial={target}/>)
+ fireEvent.change(screen.getByLabelText('Type DELETE to confirm'),{target:{value:'DELETE'}})
+ fireEvent.click(screen.getByRole('button',{name:'Delete permanently'}))
+ expect((await screen.findByRole('alert')).textContent).toContain('Refresh history')
+ expect(sessionStorage.getItem('interviewai-answer:user-a:one:1')).toBe('keep')
+ expect(mocks.changed).not.toHaveBeenCalled()
+})
+it('downloads all pages once, without sending a mutation or copying auth headers',async()=>{
+ mocks.api.mockResolvedValueOnce({format_version:1,pdf_base64:'synthetic-pdf',exported_at:'2026-12-02',interviews:[{id:'one',resume_text:'Synthetic resume'}],next_cursor:'next'})
+ .mockResolvedValueOnce({format_version:1,pdf_base64:'synthetic-pdf',exported_at:'2026-12-02',interviews:[{id:'two'}],next_cursor:null})
+ render(<Harness/>)
+ fireEvent.click(screen.getByRole('button',{name:'Download all interviews PDF'}))
+ await waitFor(()=>expect(mocks.download).toHaveBeenCalledOnce())
+ expect(mocks.download.mock.calls[0][0].interviews.map((item:{id:string})=>item.id)).toEqual(['one','two'])
+ expect(mocks.api.mock.calls[1][0]).toContain('cursor=next')
+ expect(mocks.api.mock.calls.every(call=>!call[1].method)).toBe(true)
+ expect(JSON.stringify(mocks.download.mock.calls[0][0])).not.toContain('Authorization')
+})
+it('never saves a partial export after a page failure',async()=>{
+ mocks.api.mockResolvedValueOnce({format_version:1,pdf_base64:'synthetic-pdf',exported_at:'now',interviews:[{id:'one'}],next_cursor:'next'}).mockRejectedValueOnce(new Error('Offline'))
+ render(<Harness/>)
+ fireEvent.click(screen.getByRole('button',{name:'Download all interviews PDF'}))
+ expect((await screen.findByRole('alert')).textContent).toContain('Offline')
+ expect(mocks.download).not.toHaveBeenCalled()
+})
+it('cancels a pending download without saving a file',async()=>{
+ mocks.api.mockImplementation((_path:string,init:RequestInit)=>new Promise((_resolve,reject)=>{init.signal?.addEventListener('abort',()=>reject(new DOMException('Cancelled','AbortError')))}))
+ render(<Harness/>)
+ fireEvent.click(screen.getByRole('button',{name:'Download all interviews PDF'}))
+ fireEvent.click(await screen.findByRole('button',{name:'Cancel download'}))
+ await screen.findByText('Download cancelled. No file was saved.')
+ expect(mocks.download).not.toHaveBeenCalled()
+})
+it('history deletion refreshes the list only after confirmation succeeds',async()=>{
+ const item={id:'one',created_at:'2026-12-02T00:00:00Z',role:'Engineer',topic:'Python',difficulty:'Beginner',question_count:3,question_number:1,answered:0,status:'awaiting_answer',score:null}
+ mocks.api.mockResolvedValueOnce({items:[item],has_more:false}).mockResolvedValueOnce({deleted:true}).mockResolvedValue({items:[],has_more:false})
+ render(<History storage={{backend:'memory',persistent:false,ready:true}} accountId="user-a"/>)
+ fireEvent.click(await screen.findByRole('button',{name:'Delete interview: Engineer · Python'}))
+ expect(mocks.api).toHaveBeenCalledTimes(1)
+ fireEvent.change(screen.getByLabelText('Type DELETE to confirm'),{target:{value:'DELETE'}})
+ fireEvent.click(screen.getByRole('button',{name:'Delete permanently'}))
+ await screen.findByText('Your next interview is your first step.')
+ expect(mocks.api.mock.calls.filter(call=>call[1]?.method==='DELETE')).toHaveLength(1)
+})

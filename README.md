@@ -1,4 +1,4 @@
-# InterviewAI — Days 1–13
+# InterviewAI — Days 1–14
 
 A mock-interview application with local AI feedback and optional browser voice built with React, TypeScript, Vite, Tailwind CSS, FastAPI, and Ollama Qwen3 4B.
 
@@ -525,3 +525,28 @@ Progress lists up to ten recent focused sessions and their total within the exis
 Migration `0005_practice_focus` adds one bounded private text column, defaulting empty for old interviews. It has already been applied to the configured Supabase database. For another database, configure its private `DATABASE_URL` and run `uv run --locked alembic upgrade head` from `backend` before deploying. Deploy Render before Vercel. No new environment variables, model changes, paid services or quotas are required.
 
 Validation covers completed-only access, account isolation, no model/quota use when reading plans, note grouping and limits, suggestion fallback, private-context exclusion, focus validation and prompt boundaries, live Supabase persistence and reconstructed plans, progress parity, evidence navigation, editable setup without auto-submission, error/retry states and navigation cancellation. Runtime checks include Render's Python 3.12.
+
+
+## Day 14 — interview data controls
+
+History now offers **Download all interviews PDF**, **Delete interview**, and **Clear saved history**. Individual deletion requires typing `DELETE`; clearing history requires `DELETE ALL`. Confirmations are tied to the selected interview and reset when the target changes. No mutation runs when opening or cancelling a confirmation. Success refreshes history and clears only the affected account/interview answer drafts in this browser tab. Failures retain drafts and show an error; uncertain network responses instruct you to refresh history before retrying. The client never automatically repeats a DELETE request.
+
+These controls delete currently saved app interviews and their answers, feedback, reviewed resume/job text and derived plans. They do not delete your Supabase sign-in account, request counters, downloaded copies, other tabs' cached displays or data held by an AI provider. Close interviews in other tabs before deleting. An already-running request to create a new interview can finish after clearing saved history; the clear operation removes records present when it executes. Existing saved-interview updates cannot resurrect deleted records: PostgreSQL revision guards and memory-store existence checks reject late saves. Child answer rows use the existing cascading foreign key. No database migration is needed.
+
+All operations require the existing verified account and apply an owner filter inside the store. Nonexistent and other-owner individual IDs both return `deleted: false`. Bulk deletion returns only the number deleted for that account. `DELETE /api/interviews/{id}` expects `{ "confirmation": "DELETE" }`; `DELETE /api/interviews` expects `{ "confirmation": "DELETE ALL" }`. CORS now permits DELETE for the existing allowed frontend origins. Memory-store operations use a reentrant lock so concurrent deletes, exports and saves cannot corrupt iteration or restore deleted records.
+
+`GET /api/account/export?limit=25&cursor=...` returns bounded pages of at most 25 owner-scoped interviews using creation-time/UUID cursors, with `Cache-Control: no-store`. It includes incomplete and completed interviews, answers, feedback, summaries, practice focus and reviewed resume/job text; credentials, access tokens and database settings are excluded. The frontend collects all pages and saves one readable PDF only after the whole export succeeds. Cancellation, malformed responses or page failures do not save a partial file. Keep history unchanged while exporting; pages are consistent individually, not one transaction across the entire download. New interviews created after the export begins may not be included.
+
+Exports are local browser downloads named `interviewai-data-YYYY-MM-DD.pdf`; keep them private. This filename pattern is ignored by Git in case an export is saved inside the repository. No model call or request allowance is used for deletion, export or reading plans/progress. There are no new environment variables, paid services or migrations. PDF exports use ReportLab on the backend and a lazily loaded pdf-lib module in the browser. Deploy Render first, then Vercel.
+
+Validation covers explicit confirmation, verified sign-in, cross-owner protection, repeated deletion, quota preservation, complete paginated exports with tied timestamps, invalid cursors, real PostgreSQL cascade and cursor behavior using synthetic records, stale-save protection, target-specific browser confirmation, draft scoping, download cancellation/partial-failure handling and history refresh. Tests never delete real user history. Existing React lint advisories and the Vite bundle-size advisory are non-blocking; test and build failures must be resolved before publishing.
+
+
+### Readable PDF download
+
+History downloads a PDF rather than a raw JSON file. It contains interview settings, dates, practice focus, reviewed resume/job context, questions, answers, coaching scores, strengths, missing concepts, suggestions and completed-session improvement plans. Long answers flow across pages. The backend builds a PDF section for each authorized export page (`format=pdf`), then the browser combines all sections into one numbered PDF. No browser-print step, extra model call or server-stored export file is required.
+
+Original interview data is attached inside the PDF as `interviewai-data.json` so exact text and structured records remain available in PDF readers with attachment support. Portable fonts support common Latin/Greek/Cyrillic text; unavailable glyphs are explicitly marked with Unicode identifiers rather than silently omitted, with original text retained in that attachment. Keep the PDF private because it includes saved resume and answer text. Both older JSON exports and PDF exports matching the generated filename are ignored by Git. Deploy the backend before the frontend so the PDF response field is available. The plain JSON API remains for internal transport/backwards compatibility; the user-facing download is PDF.
+
+
+Each History entry also has **Download this interview PDF**. This selects only that owner-authorized interview via `session_id` on the export API, with a distinct filename and review title. It works for completed reports and in-progress sessions; incomplete sessions show submitted feedback and the current unanswered question. No new model call occurs. The all-history PDF download remains available. Selected downloads validate that the returned record matches the selection, support cancellation, and prevent concurrent history changes in the same view.

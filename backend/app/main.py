@@ -1,4 +1,7 @@
+from typing import Literal
 from uuid import UUID
+from datetime import datetime, timezone
+from .data_controls import DeleteInterview, ClearHistory, decode_cursor, encode_cursor
 from fastapi import FastAPI, HTTPException, Request, Query, Depends
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
@@ -20,7 +23,7 @@ app = FastAPI(title="InterviewAI", version="0.1.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins,
-    allow_methods=["GET", "POST"],
+    allow_methods=["GET", "POST", "DELETE"],
     allow_headers=["Content-Type", "Authorization"],
     expose_headers=["Retry-After"],
 )
@@ -277,3 +280,43 @@ async def improvement_plan(session_id: UUID, user: UUID = Depends(current_user))
     if session.status != 'completed' or not session.history:
         raise HTTPException(409, 'Complete this interview before opening its improvement plan.')
     return build_plan(session)
+
+
+@app.delete('/api/interviews/{session_id}')
+async def delete_interview(session_id: UUID, request: DeleteInterview, user: UUID = Depends(current_user)):
+    # Nonexistent and other-owner IDs have the same result; the operation is retry-safe.
+    deleted = await run_in_threadpool(store.delete, session_id, user)
+    return {'deleted': deleted}
+
+
+@app.delete('/api/interviews')
+async def clear_interview_history(request: ClearHistory, user: UUID = Depends(current_user)):
+    count = await run_in_threadpool(store.clear_history, user)
+    return {'deleted_count': count}
+
+
+@app.get('/api/account/export')
+async def export_interview_data(limit: int = Query(default=25, ge=1, le=25),
+        cursor: str | None = Query(default=None, max_length=512), format: Literal['json', 'pdf'] = 'json', session_id: UUID | None = None, user: UUID = Depends(current_user)):
+    try:
+        after = decode_cursor(cursor)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    if session_id is not None:
+        if cursor is not None:
+            raise HTTPException(400, 'A single interview export cannot use a history cursor.')
+        rows = [await require_session(session_id, user)]
+    else:
+        rows = await run_in_threadpool(store.list, limit + 1, 0, user, after=after)
+    items = rows[:limit]
+    # Private fields are only returned to their verified owner; never cache exports.
+    from fastapi.encoders import jsonable_encoder
+    exported_at = datetime.now(timezone.utc)
+    payload = {'format_version': 1, 'exported_at': exported_at,
+        'interviews': items, 'next_cursor': encode_cursor(items[-1]) if len(rows) > limit else None}
+    if format == 'pdf':
+        import base64
+        from .pdf_export import build_pdf
+        document = await run_in_threadpool(build_pdf, items, exported_at, single=session_id is not None)
+        payload['pdf_base64'] = base64.b64encode(document).decode('ascii')
+    return JSONResponse(headers={'Cache-Control': 'no-store'}, content=jsonable_encoder(payload))

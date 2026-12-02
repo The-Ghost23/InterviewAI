@@ -186,11 +186,14 @@ class DatabaseStore:
                 connection.execute(insert(turns), additions)
         return updated
 
-    def list(self, limit: int, offset: int, owner_id: UUID | None = None) -> list[InterviewSession]:
+    def list(self, limit: int, offset: int, owner_id: UUID | None = None, after: tuple[datetime, UUID] | None = None) -> list[InterviewSession]:
         try:
             with self.transaction() as connection:
-                rows = connection.execute(select(interviews).where(interviews.c.owner_id == owner_id).order_by(
-                    interviews.c.created_at.desc(), interviews.c.id.desc()).limit(limit).offset(offset).with_for_update(read=True)).mappings().all()
+                query = select(interviews).where(interviews.c.owner_id == owner_id)
+                if after is not None:
+                    query = query.where(tuple_(interviews.c.created_at, interviews.c.id) < tuple_(*after))
+                rows = connection.execute(query.order_by(interviews.c.created_at.desc(), interviews.c.id.desc())
+                    .limit(limit).offset(offset).with_for_update(read=True)).mappings().all()
                 if not rows:
                     return []
                 ids = [row['id'] for row in rows]
@@ -208,6 +211,16 @@ class DatabaseStore:
         except ValidationError as exc:
             raise StorageUnavailable('Saved interview history could not be loaded. Check its stored data.') from exc
 
+
+    def delete(self, session_id: UUID, owner_id: UUID) -> bool:
+        with self.transaction() as connection:
+            return connection.execute(delete(interviews).where(interviews.c.id == session_id,
+                interviews.c.owner_id == owner_id).returning(interviews.c.id)).scalar_one_or_none() is not None
+
+    def clear_history(self, owner_id: UUID) -> int:
+        with self.transaction() as connection:
+            result = connection.execute(delete(interviews).where(interviews.c.owner_id == owner_id))
+            return result.rowcount
 
     def progress_rows(self, owner_id: UUID) -> list[dict]:
         from .progress import LIMIT, CATEGORIES, average
