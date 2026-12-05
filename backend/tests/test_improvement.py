@@ -89,7 +89,8 @@ def test_focused_setup_reaches_generation_and_history(monkeypatch):
         created=response.json()
         assert created['practice_focus']=='FIFO order.'
         assert created['resume_text']=='' and created['job_description']==''
-        assert generate.call_args.kwargs=={'practice_focus':'FIFO order.'}
+        assert generate.call_args.kwargs['practice_focus']=='FIFO order.'
+        assert generate.call_args.kwargs['question_plan']['suggested_focus'] is None
         assert client.get('/api/interviews/'+created['id']).json()['practice_focus']=='FIFO order.'
         progress=client.get('/api/progress').json()
         assert progress['focused_interviews']==1

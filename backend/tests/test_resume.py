@@ -61,7 +61,8 @@ def test_reviewed_context_reaches_every_turn_and_stays_owner_private(monkeypatch
         assert session['resume_text'] == context['resume_text']
         assert client.post(path+'/answers', json={'question_number':1,'answer':'I used a deque.'}).status_code == 200
         assert client.post(path+'/next', json={'question_number':1}).status_code == 200
-        assert generate.call_args_list[0].kwargs == context
+        assert {key:generate.call_args_list[0].kwargs[key] for key in context} == context
+        assert generate.call_args_list[0].kwargs['question_plan']['selected_difficulty']=='Beginner'
         assert all(generate.call_args_list[1].kwargs[key] == value for key,value in context.items())
         assert evaluate.call_args.kwargs == context
         assert client.get(path).json()['job_description'] == context['job_description']

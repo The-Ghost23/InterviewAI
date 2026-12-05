@@ -119,7 +119,7 @@ export function InterviewRoom({ session, onUpdate, persistent, accountId = '', o
         {current ? <>
           <h3 ref={resultHeading} tabIndex={-1} className="mb-2 mt-8 font-semibold text-violet-200">Your submitted answer</h3><p className="whitespace-pre-wrap break-words text-slate-300">{current.answer}</p>
           <FeedbackCard feedback={current.feedback} />
-          <p className="mt-5 text-sm text-slate-400">Your next question may build on this answer or explore another concept. Follow-ups count toward your selected question total.</p>
+          <p className="mt-5 text-sm text-slate-400">Your next question may build on this answer or explore another concept. Follow-ups count toward your selected question total and stay within your chosen difficulty.</p>
           <button type="button" className="primary mt-6 w-full" disabled={busy !== null || recovering || cooldown.remaining > 0} onClick={() => void perform('next')}>{busy === 'next' ? 'Preparing your next question…' : 'Next question'}</button>
         </> : <form onSubmit={submit} className="mt-8">
           <label htmlFor="answer" className="block font-semibold">Your answer</label><p id="answer-help" className="mb-3 mt-2 text-sm text-slate-400">Explain the core idea, your reasoning, and an example if helpful. Up to 4,000 characters. Press Ctrl or ⌘ + Enter in the answer box to submit.</p>

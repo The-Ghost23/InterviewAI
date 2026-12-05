@@ -15,7 +15,7 @@ def test_health_is_independent_of_model():
 
 
 def test_question_success(monkeypatch):
-    async def generate(role, topic, difficulty):
+    async def generate(role, topic, difficulty, question_plan=None):
         assert (role, topic, difficulty) == ('Software Engineer', 'Data Structures', 'Beginner')
         return 'How does a stack differ from a queue?'
     monkeypatch.setattr(provider, 'generate_question', generate)
@@ -33,7 +33,7 @@ def test_invalid_preferences(payload):
 
 @pytest.mark.parametrize('error,code', [(provider.ModelUnavailable, 503), (provider.InvalidModelResponse, 502)])
 def test_provider_errors(monkeypatch, error, code):
-    async def fail(*args):
+    async def fail(*args, **kwargs):
         raise error('Please retry')
     monkeypatch.setattr(provider, 'generate_question', fail)
     response = client.post('/api/interview/question', json={})

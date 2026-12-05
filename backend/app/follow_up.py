@@ -26,19 +26,35 @@ def cannot_answer(answer: str) -> bool:
     return bool(re.fullmatch(r"(?:sorry )?(?:i )?(?:idk|dont know|do not know|don t know|not sure|am not sure|im not sure|have no idea|no idea|dont remember|do not remember|cannot answer|cant answer|can t answer|unable to answer|dont understand|do not understand|skip|pass)(?: (?:this|that|it|the answer|this one|please|question|this question))*", normalized))
 
 
-def next_focus(session: InterviewSession) -> dict | None:
-    choices = FOCUSES.get(session.topic, [])
+def mentions_concept(question: str, keywords: list[str]) -> bool:
+    # Prefix aliases cover plurals/stems, but 'sets' must not match 'reset'.
+    return any(re.search(r'(?<!\w)' + re.escape(keyword) + r'\w*(?!\w)', question.casefold()) for keyword in keywords)
+
+
+def choose_focus(topic: str, asked: list[str], recent: list[str], offset: int) -> dict | None:
+    choices = FOCUSES.get(topic, [])
     if not choices:
         return None
-    asked = ' '.join(turn.question.casefold() for turn in session.history)
-    offset = session.id.int % len(choices)
-    for label, aliases in choices[offset:] + choices[:offset]:
-        if not any(alias in asked for alias in aliases):
-            return {'label': label, 'keywords': aliases}
-    return None
+    offset %= len(choices)
+    rotated = choices[offset:] + choices[:offset]
+    available = [(label, aliases) for label, aliases in rotated
+                 if not any(mentions_concept(question, aliases) for question in asked)]
+    if not available:
+        return None
+    # Prefer least-covered concepts, then the one least recently asked. Stable ties
+    # rotate by session UUID, so a retry does not change an existing session's plan.
+    def rank(choice):
+        positions = [index for index, question in enumerate(recent) if mentions_concept(question, choice[1])]
+        return (len(positions), -min(positions) if positions else -len(recent))
+    label, aliases = min(available, key=rank)
+    return {'label': label, 'keywords': aliases}
 
 
-def follow_up_context(session: InterviewSession) -> dict | None:
+def next_focus(session: InterviewSession, recent: list[str] | None = None) -> dict | None:
+    return choose_focus(session.topic, [turn.question for turn in session.history], recent or [], session.id.int)
+
+
+def follow_up_context(session: InterviewSession, recent: list[str] | None = None) -> dict | None:
     if not session.history:
         return None
     latest = session.history[-1]
@@ -58,7 +74,7 @@ def follow_up_context(session: InterviewSession) -> dict | None:
     return {
         'intent': intent,
         'move_on_reason': 'cannot_answer' if unable else 'needs_fundamentals' if very_weak else 'coverage' if moving_on else None,
-        'next_focus': next_focus(session) if moving_on else None,
+        'next_focus': next_focus(session, recent) if moving_on else None,
         'previous_question': latest.question,
         'candidate_answer': '' if moving_on else latest.answer[:1600],
         'answer_truncated': not moving_on and len(latest.answer) > 1600,

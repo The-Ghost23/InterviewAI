@@ -9,6 +9,7 @@ from starlette.concurrency import run_in_threadpool
 from .auth import current_user
 from .usage import UsageLimited
 from .follow_up import follow_up_context
+from .question_quality import recent_questions, question_plan
 from . import transcription
 from . import provider
 from .config import settings
@@ -42,13 +43,15 @@ async def ai_status():
 
 @app.post("/api/interview/question", dependencies=[Depends(current_user)], response_model=QuestionResponse)
 async def question(request: QuestionRequest, user: UUID = Depends(current_user)):
-    await run_in_threadpool(store.consume_usage, user)
-    return await generate_first_question(request)
+    return await generate_first_question(request, user)
 
 
-async def generate_first_question(request: QuestionRequest):
+async def generate_first_question(request: QuestionRequest, user: UUID):
     try:
-        content = await provider.generate_question(request.role, request.topic, request.difficulty, **context_fields(request))
+        recent = await run_in_threadpool(recent_questions, store, user, request.topic, request.difficulty)
+        await run_in_threadpool(store.consume_usage, user)
+        content = await provider.generate_question(request.role, request.topic, request.difficulty,
+                                                   question_plan=question_plan(request, recent), **context_fields(request))
         return QuestionResponse(question=content, model=settings.active_model)
     except provider.ModelQuotaExceeded:
         raise
@@ -62,8 +65,7 @@ async def generate_first_question(request: QuestionRequest):
 async def create_interview(request: SessionRequest, user: UUID = Depends(current_user)):
     # Only commit a session once generation succeeds. Failures can be retried.
     await run_in_threadpool(store.check)
-    await run_in_threadpool(store.consume_usage, user)
-    generated = await generate_first_question(request)
+    generated = await generate_first_question(request, user)
     return await run_in_threadpool(store.create, request, generated.question, generated.model, user)
 
 
@@ -132,10 +134,12 @@ async def next_question(session_id: UUID, request: NextRequest, user: UUID = Dep
             return session  # A retry must not skip forward again.
         if request.question_number != session.question_number or session.status != "feedback":
             raise HTTPException(status_code=409, detail="Submit the current answer before continuing. If the interview is complete, start a new one.")
+        recent = await run_in_threadpool(recent_questions, store, user, session.topic, session.difficulty, session.id)
+        follow_up = follow_up_context(session, recent)
         await run_in_threadpool(store.consume_usage, user)
         content = await provider.generate_question(session.role, session.topic, session.difficulty,
                                                    previous_questions=[turn.question for turn in session.history],
-                                                   follow_up=follow_up_context(session), **context_fields(session))
+                                                   follow_up=follow_up, question_plan=question_plan(session, recent, session, follow_up), **context_fields(session))
         updated = session.model_copy(update={"question_number": session.question_number + 1, "question": content, "status": "awaiting_answer"})
         return await save_session(updated)
 

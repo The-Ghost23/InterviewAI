@@ -18,7 +18,7 @@ FEEDBACK = dict(technical_accuracy=8, completeness=6, clarity=8, reasoning=6,
 @pytest.fixture
 def client(monkeypatch):
     monkeypatch.setattr(main, 'store', SessionStore())
-    async def question(role, topic, difficulty, previous_questions=None, follow_up=None):
+    async def question(role, topic, difficulty, previous_questions=None, follow_up=None, question_plan=None):
         return f'Question about concept {len(previous_questions or []) + 1}?'
     async def evaluate(*args):
         return Feedback(**FEEDBACK)
@@ -102,7 +102,7 @@ def test_invalid_answer_rejected(client, payload):
 @pytest.mark.parametrize('error,code', [(provider.ModelUnavailable,503),(provider.InvalidModelResponse,502)])
 def test_failed_evaluation_preserves_state_and_allows_retry(client, monkeypatch, error, code):
     session = start(client)
-    async def fail(*args):
+    async def fail(*args, **kwargs):
         raise error('Please retry')
     monkeypatch.setattr(provider, 'evaluate_answer', fail)
     assert submit(client, session).status_code == code
@@ -120,7 +120,7 @@ def test_failed_next_preserves_feedback_and_allows_retry(client, monkeypatch):
     monkeypatch.setattr(provider, 'generate_question', fail)
     assert advance(client, answered).status_code == 502
     assert client.get(f"/api/interviews/{answered['id']}").json() == answered
-    async def success(role, topic, difficulty, previous_questions, follow_up=None):
+    async def success(role, topic, difficulty, previous_questions, follow_up=None, question_plan=None):
         assert previous_questions == [answered['question']]
         assert (role, topic, difficulty) == ('Software Engineer','Data Structures','Beginner')
         return 'A different question?'

@@ -15,7 +15,7 @@ def client(monkeypatch):
 
 def test_create_and_reopen_preserves_preferences_and_question(client, monkeypatch):
     calls = []
-    async def generate(role, topic, difficulty):
+    async def generate(role, topic, difficulty, question_plan=None):
         calls.append((role, topic, difficulty))
         return 'How does Python handle concurrent I/O?'
     monkeypatch.setattr(provider, 'generate_question', generate)
@@ -37,7 +37,7 @@ def test_create_and_reopen_preserves_preferences_and_question(client, monkeypatc
 
 
 def test_sessions_have_unique_ids_and_independent_settings(client, monkeypatch):
-    async def generate(*args):
+    async def generate(*args, **kwargs):
         return 'Explain a queue.'
     monkeypatch.setattr(provider, 'generate_question', generate)
     first = client.post('/api/interviews', json={}).json()
@@ -63,7 +63,7 @@ def test_session_validation_prevents_generation(client, monkeypatch, payload):
 
 @pytest.mark.parametrize('error,code', [(provider.ModelUnavailable, 503), (provider.InvalidModelResponse, 502)])
 def test_failed_generation_does_not_create_session(client, monkeypatch, error, code):
-    async def fail(*args):
+    async def fail(*args, **kwargs):
         raise error('Please retry')
     monkeypatch.setattr(provider, 'generate_question', fail)
     assert client.post('/api/interviews', json={}).status_code == code
